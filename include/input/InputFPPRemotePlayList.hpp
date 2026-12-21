@@ -23,7 +23,6 @@
 #include "InputFPPRemotePlayItem.hpp"
 #include "InputFPPRemotePlayListFsm.hpp"
 #include "InputFPPRemotePlayFile.hpp"
-#include "InputFPPRemotePlayEffect.hpp"
 #include "FileMgr.hpp"
 
 /*****************************************************************************/
@@ -47,20 +46,18 @@ protected:
     friend class fsm_PlayList_state_WaitForStart;
     friend class fsm_PlayList_state_Idle;
     friend class fsm_PlayList_state_PlayingFile;
-    friend class fsm_PlayList_state_PlayingEffect;
     friend class fsm_PlayList_state_Paused;
     friend class fsm_PlayList_state;
 
     fsm_PlayList_state_WaitForStart  fsm_PlayList_state_WaitForStart_imp;
     fsm_PlayList_state_Idle          fsm_PlayList_state_Idle_imp;
     fsm_PlayList_state_PlayingFile   fsm_PlayList_state_PlayingFile_imp;
-    fsm_PlayList_state_PlayingEffect fsm_PlayList_state_PlayingEffect_imp;
     fsm_PlayList_state_Paused        fsm_PlayList_state_Paused_imp;
 
     fsm_PlayList_state * pCurrentFsmState = nullptr;
 
     c_InputFPPRemotePlayItem * pInputFPPRemotePlayItem = nullptr;
-    char InputFPPRemotePlayItem[sizeof(c_InputFPPRemotePlayEffect)];
+    alignas(c_InputFPPRemotePlayFile) char InputFPPRemotePlayItem[sizeof(c_InputFPPRemotePlayFile)];
     // char InputFPPRemotePlayItem[sizeof(c_InputFPPRemotePlayFile)];
 
     uint32_t PlayListEntryId     = 0;

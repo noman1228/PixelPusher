@@ -22,6 +22,10 @@
 
 // Core
 #include "ESPixelStick.h"
+#include "UnzipFiles.hpp"
+#ifdef SUPPORT_OLED
+#include "service/DisplayOLED.h"
+#endif
 #include "EFUpdate.h"
 #include <Int64String.h>
 
@@ -47,6 +51,7 @@
 #ifdef SUPPORT_SENSOR_DS18B20
 #include "service/SensorDS18B20.h"
 #endif // def SUPPORT_SENSOR_DS18B20
+#include "FastTimer.hpp"
 
 #ifdef ARDUINO_ARCH_ESP8266
 #include <Hash.h>
@@ -60,7 +65,11 @@ extern "C"
 #   include <Update.h>
 #   include <esp_task_wdt.h>
 #   include "soc/soc.h"
-#   include "soc/rtc_cntl_reg.h"
+    // The RTC control register layout differs on the ESP32-P4; this header is
+    // absent there, so only pull it in when it actually exists.
+#   if !defined(__has_include) || __has_include("soc/rtc_cntl_reg.h")
+#       include "soc/rtc_cntl_reg.h"
+#   endif
 #else
 #	error "Unsupported CPU type."
 #endif
@@ -113,6 +122,7 @@ bool     ConfigSaveNeeded = false;
 bool     BackupFlashToolConfig = false;
 
 uint32_t DiscardedRxData = 0;
+FastTimer TickTimer;
 
 /////////////////////////////////////////////////////////
 //
@@ -193,8 +203,9 @@ void setup()
 
     config.BlankDelay = 5;
 #ifdef ARDUINO_ARCH_ESP32
-    // disable brownout detector
+#ifdef RTC_CNTL_BROWN_OUT_REG
     WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, 0);
+#endif // def RTC_CNTL_BROWN_OUT_REG
     heap_caps_register_failed_alloc_callback(esp_alloc_failed_hook_callback);
 #endif // def ARDUINO_ARCH_ESP32
 
@@ -262,6 +273,9 @@ void setup()
     // DEBUG_V(String("WebMgr Heap: ") + String(ESP.getFreeHeap()));
     // Configure and start the web server
     WebMgr.Begin(&config);
+#ifdef SUPPORT_OLED
+    OLED.Begin();
+#endif
     BOOT_TRACE ("web started");
 
 #ifdef SUPPORT_SENSOR_DS18B20
@@ -630,6 +644,9 @@ void loop()
     // DEBUG_V();
 
     WebMgr.Process ();
+
+    TickTimer.UpdateRuntime();
+
     // DEBUG_V();
 
 #ifdef SUPPORT_BOOT_TRACE
@@ -655,6 +672,12 @@ void loop()
     }
 #endif // def SUPPORT_BOOT_TRACE
     FileMgr.Poll ();
+#ifdef SUPPORT_UNZIP
+    if (!RebootInProgress() && !OutputMgr.IsTestModeActive()) gUnzipFiles.Poll();
+#endif
+#ifdef SUPPORT_OLED
+    OLED.Poll();
+#endif
     // DEBUG_V();
 
     FPPDiscovery.Poll ();
@@ -781,7 +804,9 @@ void _logcon (String & DriverName, String Message)
 
 #ifdef ARDUINO_ARCH_ESP32
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
+#if !defined(CONFIG_IDF_TARGET_ESP32P4)
 #include <rtc_wdt.h>
+#endif // !defined(CONFIG_IDF_TARGET_ESP32P4)
 #endif // ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
 #endif // def ARDUINO_ARCH_ESP32
 
@@ -790,8 +815,11 @@ void FeedWDT ()
 #ifdef ARDUINO_ARCH_ESP32
     #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
         // esp_task_wdt_reset ();
+        #if !defined(CONFIG_IDF_TARGET_ESP32P4)
         rtc_wdt_protect_off();
         rtc_wdt_disable();
+        #endif // rtc_wdt_* are not provided on the ESP32-P4
+        esp_task_wdt_deinit();
         // esp_task_wdt_deinit();
     #else
         esp_task_wdt_reset ();

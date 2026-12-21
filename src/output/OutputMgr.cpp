@@ -22,8 +22,10 @@
 */
 
 #include "ESPixelStick.h"
+#include "FeatureStateGuard.hpp"
 #include "FileMgr.hpp"
 #include <TimeLib.h>
+
 
 //-----------------------------------------------------------------------------
 // bring in driver definitions
@@ -56,6 +58,9 @@
 #include "output/OutputUCS8903Rmt.hpp"
 #include "output/OutputTLS3001Rmt.hpp"
 #include "output/OutputTLS3001I2S.hpp"
+#include "output/OutputWS2805I2S.hpp"
+#include "output/OutputWS2805Rmt.hpp"
+#include "output/OutputWS2805Uart.hpp"
 // needs to be last
 #include "output/OutputMgr.hpp"
 
@@ -161,11 +166,19 @@ static const SupportedOutputProtocol_t SupportedOutputProtocolList[] =
     #ifdef SUPPORT_OutputProtocol_FireGod
     {c_OutputMgr::e_OutputProtocolType::OutputProtocol_FireGod, "FireGod", OM_PortType_t::OM_SERIAL},
     #endif // def SUPPORT_OutputProtocol_FireGod
+
+    #ifdef SUPPORT_OutputProtocol_WS2805
+    {c_OutputMgr::e_OutputProtocolType::OutputProtocol_WS2805, "WS2805", OM_PortType_t::OM_SERIAL},
+    #endif // def SUPPORT_OutputProtocol_WS2805
 };
 
 union alignas (32) OutputProtocolClasses_t
 {
     c_OutputDisabled OutputDisabled;
+
+    #ifdef SUPPORT_OutputProtocol_WS2805
+    AddToProtocolClassList (OutputWS2805);
+    #endif // def SUPPORT_OutputProtocol_WS2805
 
     #ifdef SUPPORT_OutputProtocol_WS2811
     AddToProtocolClassList (OutputWS2811);
@@ -276,7 +289,7 @@ c_OutputMgr::c_OutputMgr ()
             NumOutputPorts = CurrentOutputPortDefinition.PortId;
         }
     }
-    
+
     // convert the zero based port ID into a port count
     NumOutputPorts++;
 
@@ -307,7 +320,7 @@ c_OutputMgr::c_OutputMgr ()
     for (uint8_t index = 0; index < NumOutputPorts; ++index)
     {
         DriverInfo_t & CurrentOutput = pOutputChannelDrivers[index];
-        
+
         // CurrentOutput.OutputDriver;
         // CurrentOutput.OutputBufferStartingOffset = 0;
         // CurrentOutput.OutputBufferDataSize = 0;
@@ -344,6 +357,9 @@ c_OutputMgr::~c_OutputMgr ()
 ///< Start the module
 void c_OutputMgr::Begin ()
 {
+#ifdef ARDUINO_ARCH_ESP32
+    PixelPusherStateMutex();
+#endif
     // DEBUG_START;
     // DEBUG_V (String ("Current CPU ID: ") + String (xPortGetCoreID ()));
 
@@ -628,6 +644,7 @@ void c_OutputMgr::GetConfig (byte * Response, uint32_t maxlen )
 //-----------------------------------------------------------------------------
 void c_OutputMgr::GetStatus (JsonObject & jsonStatus)
 {
+    FEATURE_STATE_GUARD;
     // DEBUG_START;
 
     #if defined (SUPPORT_I2S)
@@ -901,6 +918,24 @@ void c_OutputMgr::InstantiateNewOutputChannel (uint32_t PortIndex, e_OutputProto
                 break;
             }
             #endif // SUPPORT_OutputProtocol_Servo_PCA9685
+
+            #ifdef SUPPORT_OutputProtocol_WS2805
+            case e_OutputProtocolType::OutputProtocol_WS2805:
+            {
+                if (CurrentOutput.PortDefinition.PortType == OM_PortType_t::OM_SERIAL)
+                {
+                    AllocatePort (CLASS_TYPE_NAME (c_OutputWS2805), CurrentOutput, OutputProtocol_WS2805);
+                    break;
+                }
+
+                if (!BuildingNewConfig)
+                {
+                    logcon (CN_stars + String (F (" Cannot Start WS2805 for port '")) + CurrentOutput.DriverId + "'. " + CN_stars);
+                }
+                AllocatePort (c_OutputDisabled, CurrentOutput, OutputProtocol_Disabled);
+                break;
+            }
+            #endif // def SUPPORT_OutputProtocol_WS2805
 
             #ifdef SUPPORT_OutputProtocol_WS2811
             case e_OutputProtocolType::OutputProtocol_WS2811:
@@ -1234,6 +1269,8 @@ bool c_OutputMgr::SetPortDefnitionDefaults (uint32_t PortIndex, e_OutputProtocol
 */
 void c_OutputMgr::LoadConfig ()
 {
+    FEATURE_STATE_GUARD;
+    StopTestMode();
     // DEBUG_START;
 
     ConfigLoadNeeded = NO_CONFIG_NEEDED;
@@ -1575,6 +1612,7 @@ void c_OutputMgr::SetSerialUart ()
 //-----------------------------------------------------------------------------
 void c_OutputMgr::Poll ()
 {
+    FEATURE_STATE_GUARD;
     // //DEBUG_START;
 
 #ifdef LED_FLASH_GPIO
@@ -1592,12 +1630,15 @@ void c_OutputMgr::Poll ()
         }
     } // done need to save the current config
 
+    if (RebootInProgress()) StopTestMode(false);
+    RenderTestMode();
     if ((false == OutputIsPaused) && (false == ConfigInProgress) && (false == RebootInProgress ()) )
     {
         // //DEBUG_V ();
         for (uint8_t index = 0; index < NumOutputPorts; ++index)
         {
             DriverInfo_t & CurrentOutput = pOutputChannelDrivers[index];
+            if (TestMode.active && !reinterpret_cast<c_OutputCommon &>(CurrentOutput.OutputDriver).GetTestPixelCount()) continue;
             // //DEBUG_V ("Poll a channel");
             ((c_OutputCommon&) (CurrentOutput.OutputDriver)).Poll ();
         }
@@ -1681,6 +1722,8 @@ void c_OutputMgr::UpdateDisplayBufferReferences (void)
 //-----------------------------------------------------------------------------
 void c_OutputMgr::RelayUpdate (uint8_t RelayId, String & NewValue, String & Response)
 {
+    FEATURE_STATE_GUARD;
+    if (TestMode.active) { return; }
     // DEBUG_START;
 
     do // once
@@ -1712,9 +1755,11 @@ void c_OutputMgr::RelayUpdate (uint8_t RelayId, String & NewValue, String & Resp
 //-----------------------------------------------------------------------------
 void c_OutputMgr::PauseOutputs (bool PauseTheOutput)
 {
+    FEATURE_STATE_GUARD;
     // DEBUG_START;
     // DEBUG_V (String ("PauseTheOutput: ") + String (PauseTheOutput));
 
+    if (PauseTheOutput) StopTestMode(false);
     OutputIsPaused = PauseTheOutput;
 
     for (uint8_t index = 0; index < NumOutputPorts; ++index)
@@ -1729,6 +1774,8 @@ void c_OutputMgr::PauseOutputs (bool PauseTheOutput)
 //-----------------------------------------------------------------------------
 void c_OutputMgr::WriteChannelData (uint32_t StartChannelId, uint32_t ChannelCount, uint8_t *pSourceData)
 {
+    FEATURE_STATE_GUARD;
+    if (TestMode.active) { return; }
     // DEBUG_START;
 
     do // once
@@ -1794,6 +1841,7 @@ void c_OutputMgr::WriteChannelData (uint32_t StartChannelId, uint32_t ChannelCou
 //-----------------------------------------------------------------------------
 void c_OutputMgr::ReadChannelData (uint32_t StartChannelId, uint32_t ChannelCount, byte *pTargetData)
 {
+    FEATURE_STATE_GUARD;
     // DEBUG_START;
 
     do // once
@@ -1858,7 +1906,7 @@ void c_OutputMgr::ClearBuffer ()
     // DEBUG_START;
     byte TempBuffer [128];
     memset (TempBuffer, 0x00, sizeof (TempBuffer));
-    
+
     uint32_t OutputBufferOffset = 0;
     uint RemainingOutputBufferBytes = OutputMgr.GetBufferUsedSize ();
 
@@ -1880,6 +1928,8 @@ void c_OutputMgr::ClearBuffer ()
 // fills them. ClearBuffer() leaves them alone until ReleaseBufferTail().
 uint8_t * c_OutputMgr::ReserveBufferTail (uint32_t Size)
 {
+    FEATURE_STATE_GUARD;
+    if (TestMode.active) return nullptr;
     // DEBUG_START;
     uint8_t * Response = nullptr;
 
@@ -1896,6 +1946,7 @@ uint8_t * c_OutputMgr::ReserveBufferTail (uint32_t Size)
 //-----------------------------------------------------------------------------
 void c_OutputMgr::ReleaseBufferTail ()
 {
+    FEATURE_STATE_GUARD;
     // DEBUG_START;
 
     if (ReservedTailSize)
@@ -1909,3 +1960,205 @@ void c_OutputMgr::ReleaseBufferTail ()
 
 // create a global instance of the output channel factory
 c_OutputMgr OutputMgr;
+
+namespace
+{
+    const char* TestPatternName(TestModePatterns::Pattern pattern)
+    {
+        switch (pattern)
+        {
+            case TestModePatterns::Pattern::Red: return "red";
+            case TestModePatterns::Pattern::Green: return "green";
+            case TestModePatterns::Pattern::Blue: return "blue";
+            case TestModePatterns::Pattern::White: return "white";
+            case TestModePatterns::Pattern::Rgb: return "rgb";
+            case TestModePatterns::Pattern::Chase: return "chase";
+            case TestModePatterns::Pattern::Pixel: return "pixel";
+            case TestModePatterns::Pattern::Count: return "count";
+        }
+        return "red";
+    }
+}
+
+bool c_OutputMgr::SetTestMode(const JsonObject& request, String& error)
+{
+    FEATURE_STATE_GUARD;
+    error = emptyString;
+    if (!request["active"].is<bool>())
+    {
+        error = F("active must be true or false");
+        return false;
+    }
+    if (!request["active"].as<bool>())
+    {
+        StopTestMode();
+        return true;
+    }
+    if (!HasBeenInitialized || ConfigInProgress || OutputIsPaused || IsBufferTailReserved() || FileMgr.IsUploadInProgress() || InputMgr.IsFileExtractionPaused() || RebootInProgress())
+    {
+        error = F("Outputs are unavailable while paused, configuring, or rebooting");
+        return false;
+    }
+
+    TestModeSettings candidate = TestMode;
+    candidate.active = true;
+    if (!request["pattern"].isNull())
+    {
+        if (!request["pattern"].is<const char*>())
+        {
+            error = F("Choose a valid test pattern");
+            return false;
+        }
+        const String name = request["pattern"].as<const char*>();
+        bool found = false;
+        for (auto pattern : {TestModePatterns::Pattern::Red, TestModePatterns::Pattern::Green,
+                             TestModePatterns::Pattern::Blue, TestModePatterns::Pattern::White,
+                             TestModePatterns::Pattern::Rgb, TestModePatterns::Pattern::Chase,
+                             TestModePatterns::Pattern::Pixel, TestModePatterns::Pattern::Count})
+        {
+            if (name == TestPatternName(pattern)) { candidate.pattern = pattern; found = true; break; }
+        }
+        if (!found) { error = F("Choose a valid test pattern"); return false; }
+    }
+
+    struct NumericField { const char* name; int32_t minimum; int32_t maximum; };
+    const NumericField fields[] = {
+        {"output", -1, int32_t(NumOutputPorts) - 1}, {"pixel", 1, INT32_MAX},
+        {"brightness", 1, 255}, {"interval", 50, 5000}, {"segment", 1, 1000}
+    };
+    for (const auto& field : fields)
+    {
+        if (request[field.name].isNull()) { continue; }
+        if (!request[field.name].is<int32_t>())
+        {
+            error = String(field.name) + F(" must be a whole number");
+            return false;
+        }
+        const int32_t value = request[field.name].as<int32_t>();
+        if (value < field.minimum || value > field.maximum)
+        {
+            error = String(field.name) + F(" is outside the allowed range");
+            return false;
+        }
+        if (String(field.name) == "output") { candidate.output = value; }
+        else if (String(field.name) == "pixel") { candidate.pixel = uint32_t(value); }
+        else if (String(field.name) == "brightness") { candidate.brightness = uint8_t(value); }
+        else if (String(field.name) == "interval") { candidate.interval = uint32_t(value); }
+        else { candidate.segment = uint32_t(value); }
+    }
+
+    uint32_t pixelCount = 0;
+    for (uint8_t index = 0; index < NumOutputPorts; ++index)
+    {
+        auto& output = pOutputChannelDrivers[index];
+        const uint32_t count = ((c_OutputCommon*)&output.OutputDriver)->GetTestPixelCount();
+        if (candidate.output == -1 || candidate.output == int32_t(output.DriverId)) { pixelCount += count; }
+    }
+    if (!pixelCount) { error = F("Select a configured pixel output"); return false; }
+    if ((candidate.pattern == TestModePatterns::Pattern::Pixel || candidate.pattern == TestModePatterns::Pattern::Count) &&
+        (candidate.output == -1 || candidate.pixel > pixelCount))
+    {
+        error = F("Choose one output and an LED within its configured pixel count");
+        return false;
+    }
+    if (candidate.pattern == TestModePatterns::Pattern::Count && candidate.segment > 5)
+    {
+        error = F("Choose a group size from 1 to 5 LEDs");
+        return false;
+    }
+
+    if (TestMode.active && candidate.pattern == TestMode.pattern &&
+        candidate.output == TestMode.output && candidate.pixel == TestMode.pixel &&
+        candidate.brightness == TestMode.brightness && candidate.interval == TestMode.interval &&
+        candidate.segment == TestMode.segment)
+    {
+        return true;
+    }
+
+    TestMode = candidate;
+    TestModeActive.store(true);
+    TestStartedAt = millis();
+    LastTestStep = uint32_t(-1);
+    for (uint8_t index = 0; index < NumOutputPorts; ++index)
+    {
+        auto& output = pOutputChannelDrivers[index];
+        reinterpret_cast<c_OutputCommon &>(output.OutputDriver).SetTestModePaused(true);
+    }
+    // The active flag and data lock already exclude all normal input writes.
+    // Input processing observes the atomic active flag without acquiring this lock.
+    RenderTestMode();
+    return true;
+}
+
+void c_OutputMgr::GetTestModeStatus(JsonObject& status)
+{
+    FEATURE_STATE_GUARD;
+    status["active"] = TestMode.active;
+    status["pattern"] = TestPatternName(TestMode.pattern);
+    status["output"] = TestMode.output;
+    status["pixel"] = TestMode.pixel;
+    status["brightness"] = TestMode.brightness;
+    status["interval"] = TestMode.interval;
+    status["segment"] = TestMode.segment;
+    uint32_t totalPixels = 0;
+    JsonArray outputs = status["outputs"].to<JsonArray>();
+    if (!HasBeenInitialized || ConfigInProgress) { status["totalPixels"] = 0; return; }
+    for (uint8_t index = 0; index < NumOutputPorts; ++index)
+    {
+        auto& output = pOutputChannelDrivers[index];
+        c_OutputCommon* driver = (c_OutputCommon*)&output.OutputDriver;
+        const uint32_t count = driver->GetTestPixelCount();
+        if (!count) { continue; }
+        JsonObject item = outputs.add<JsonObject>();
+        String name;
+        driver->GetDriverName(name);
+        item["id"] = int(output.DriverId);
+        item["name"] = name;
+        item["pixels"] = count;
+        totalPixels += count;
+    }
+    status["totalPixels"] = totalPixels;
+}
+
+void c_OutputMgr::StopTestMode(bool restoreOutputs)
+{
+    if (!TestMode.active) { return; }
+    for (uint8_t index = 0; index < NumOutputPorts; ++index)
+    {
+        auto& output = pOutputChannelDrivers[index];
+        reinterpret_cast<c_OutputCommon &>(output.OutputDriver).SetTestModePaused(false, restoreOutputs);
+    }
+    for (uint8_t index = 0; index < NumOutputPorts; ++index)
+    {
+        auto & driver = reinterpret_cast<c_OutputCommon &>(pOutputChannelDrivers[index].OutputDriver);
+        for (uint32_t pixel = 0; pixel < driver.GetTestPixelCount(); ++pixel)
+            driver.WriteTestPixel(pixel, 0, 0, 0);
+    }
+    TestMode.active = false;
+    TestModeActive.store(false);
+    LastTestStep = uint32_t(-1);
+}
+
+void c_OutputMgr::RenderTestMode()
+{
+    if (!TestMode.active) { return; }
+    const bool animated = TestMode.pattern == TestModePatterns::Pattern::Rgb ||
+        TestMode.pattern == TestModePatterns::Pattern::Chase ||
+        TestMode.pattern == TestModePatterns::Pattern::Pixel;
+    const uint32_t step = animated ? uint32_t(millis() - TestStartedAt) / TestMode.interval : 0;
+    if (step == LastTestStep) { return; }
+    LastTestStep = step;
+    for (uint8_t index = 0; index < NumOutputPorts; ++index)
+    {
+        auto& output = pOutputChannelDrivers[index];
+        const bool selected = TestMode.output == -1 || TestMode.output == int32_t(output.DriverId);
+        c_OutputCommon* driver = (c_OutputCommon*)&output.OutputDriver;
+        const uint32_t count = driver->GetTestPixelCount();
+        for (uint32_t pixel = 0; pixel < count; ++pixel)
+        {
+            const auto color = TestModePatterns::PixelColor(TestMode.pattern, step, pixel, count,
+                TestMode.segment, TestMode.brightness, TestMode.pixel - 1);
+            driver->WriteTestPixel(pixel, selected ? color.red : 0, selected ? color.green : 0, selected ? color.blue : 0);
+        }
+    }
+}

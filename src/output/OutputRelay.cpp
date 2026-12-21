@@ -322,6 +322,7 @@ void  c_OutputRelay::GetDriverName (String & sDriverName)
 //----------------------------------------------------------------------------
 uint32_t c_OutputRelay::Poll ()
 {
+    if (TestModePaused) return 0;
     // DEBUG_START;
 
     if ((Relay_DEFAULT_GPIO_ID != GpioId) && (!httpEnabled))
@@ -447,5 +448,29 @@ void c_OutputRelay::RelayUpdate (String & NewValue, String & Response)
 
     // DEBUG_END;
 } // RelayUpdate
+
+void c_OutputRelay::SetTestModePaused(bool paused, bool restore)
+{
+    if (paused == TestModePaused) return;
+    if (paused)
+    {
+        TestModeSavedValue = previousValue;
+        if (GpioId != Relay_DEFAULT_GPIO_ID) OutputValue(0);
+    }
+    else if (restore && GpioId != Relay_DEFAULT_GPIO_ID)
+    {
+        if (Pwm)
+        {
+#ifdef ARDUINO_ARCH_ESP32
+            ledcWrite(GetOutputPortId(), TestModeSavedValue);
+#else
+            analogWrite(GpioId, TestModeSavedValue);
+#endif
+        }
+        else digitalWrite(uint8_t(GpioId), TestModeSavedValue);
+        previousValue = TestModeSavedValue;
+    }
+    TestModePaused = paused;
+}
 
 #endif // def SUPPORT_OutputProtocol_Relay

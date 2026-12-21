@@ -20,7 +20,12 @@
 
 #include "UnzipFiles.hpp"
 #include "FileMgr.hpp"
+#include "network/NetworkMgr.hpp"
+#include "input/InputMgr.hpp"
 #include <TimeLib.h>
+#ifdef SUPPORT_OLED
+#include "service/DisplayOLED.h"
+#endif
 //
 // Callback functions needed by the unzipLIB to access a file system
 // The library has built-in code for memory-to-memory transfers, but needs
@@ -47,290 +52,505 @@ int32_t _SeekZipFile(void *p, int32_t position, int iType)
 } // _SeekZipFile
 
 //-----------------------------------------------------------------------------
-UnzipFiles::UnzipFiles ()
+UnzipFiles::UnzipFiles()
 {
-    // DEBUG_START;
+#ifdef ARDUINO_ARCH_ESP32
+    StatusMutex = xSemaphoreCreateMutex();
+#endif
+}
 
-    // use 75% and align to an even number of KB
-    BufferSize = uint32_t(float(ESP.getMaxAllocHeap ()) * 0.05) & 0xfffffc00;
-    // DEBUG_V(String("BufferSize: ") + String(BufferSize));
-
-    pOutputBuffer = (uint8_t*)malloc(BufferSize);
-
-    // DEBUG_END;
-
-} // UnzipFiles
-
-//-----------------------------------------------------------------------------
-///< deallocate any resources and put the output channels into a safe state
-UnzipFiles::~UnzipFiles ()
+UnzipFiles::~UnzipFiles()
 {
-    // DEBUG_START;
+    free(pOutputBuffer);
+#ifdef ARDUINO_ARCH_ESP32
+    if (StatusMutex) vSemaphoreDelete(StatusMutex);
+#endif
+}
 
-    if(pOutputBuffer)
+void UnzipFiles::LockStatus()
+{
+#ifdef ARDUINO_ARCH_ESP32
+    if (StatusMutex) xSemaphoreTake(StatusMutex, portMAX_DELAY);
+#endif
+}
+
+void UnzipFiles::UnlockStatus()
+{
+#ifdef ARDUINO_ARCH_ESP32
+    if (StatusMutex) xSemaphoreGive(StatusMutex);
+#endif
+}
+
+namespace
+{
+    bool IsArchive(String Name)
     {
-        // DEBUG_V("Release buffer");
-        free(pOutputBuffer);
-        pOutputBuffer = nullptr;
+        Name.toLowerCase();
+        return Name.endsWith(".zip") || Name.endsWith(".xlz");
     }
 
-    // DEBUG_END;
+    bool SameSdName(String Left, String Right)
+    {
+        if (Left.startsWith("/")) Left.remove(0, 1);
+        if (Right.startsWith("/")) Right.remove(0, 1);
+        // SdFat ignores leading spaces and trailing spaces/dots in path names.
+        while (Left.startsWith(" ")) Left.remove(0, 1);
+        while (Right.startsWith(" ")) Right.remove(0, 1);
+        while (Left.endsWith(" ") || Left.endsWith(".")) Left.remove(Left.length() - 1);
+        while (Right.endsWith(" ") || Right.endsWith(".")) Right.remove(Right.length() - 1);
+        return Left.equalsIgnoreCase(Right);
+    }
 
-} // ~UnzipFiles
+    bool SafeEntryName(const String & Name)
+    {
+        // ZIP paths use '/', and may never escape the SD root.
+        if (Name.isEmpty() || Name.startsWith("/") ||
+            Name.indexOf('\\') >= 0 || Name.indexOf(':') >= 0) return false;
+        unsigned Start = 0;
+        for (unsigned Index = 0; Index <= Name.length(); ++Index)
+        {
+            if (Index == Name.length() || Name[Index] == '/')
+            {
+                // A final slash is allowed for a directory entry.
+                if (Start == Index) return Index == Name.length() && Index != 0;
+                if (Name[Start] == ' ' || Name[Index - 1] == ' ' || Name[Index - 1] == '.') return false;
+                Start = Index + 1;
+            }
+        }
+        return true;
+    }
+}
 
-//-----------------------------------------------------------------------------
 void UnzipFiles::Run()
 {
-    // DEBUG_START;
+    // Upload callbacks can request discovery from the asynchronous server task.
+    ScanRequested.store(true);
+}
 
-    String FileName = emptyString;
-
-    do
-    {
-        FeedWDT();
-        FileName = emptyString;
-        FileMgr.FindFirstZipFile(FileName);
-        if(FileName.isEmpty())
-        {
-            break;
-        }
-
-        ProcessZipFile(FileName);
-
-        FileMgr.DeleteSdFile(FileName);
-
-    } while(true);
-
-    // DEBUG_END;
-} // Run
-
-//-----------------------------------------------------------------------------
-void UnzipFiles::ProcessZipFile(String & ArchiveFileName)
+void UnzipFiles::DiscoverArchives()
 {
-    // DEBUG_START;
-    char szComment[256], szName[256];
-    unz_file_info fi;
-
-    logcon(String("Unzip file: '") + String(ArchiveFileName) + "'");
-
-    int returnCode = zip.openZIP(ArchiveFileName.c_str(), _OpenZipFile, _CloseZipFile, _ReadZipFile, _SeekZipFile);
-    if (returnCode == UNZ_OK)
+    std::vector<String> Names;
+    FileMgr.GetListOfSdFiles(Names);
+    for (const auto & Name : Names)
     {
-        bool IsSpecialxLightsZipFile = (-1 != ArchiveFileName.indexOf(".xlz"));
-        // DEBUG_V(String("IsSpecialxLightsZipFile: ") + String(IsSpecialxLightsZipFile));
-
-        // logcon(String("Opened zip file: '") + FileName + "'");
-
-        // Display the global comment and all of the FileNames within
-        // returnCode = zip.getGlobalComment(szComment, sizeof(szComment));
-        // logcon(String("Global comment: '") + String(szComment) + "'");
-        logcon("Files in this archive:");
-        returnCode = zip.gotoFirstFile();
-        while (returnCode == UNZ_OK)
+        if (!IsArchive(Name) || (ArchiveOpen && SameSdName(Name, CurrentArchive))) continue;
+        bool Queued = false;
+        for (const auto & Pending : PendingArchives)
         {
-            // Process all files contained in the archive
-            returnCode = zip.getFileInfo(&fi, szName, sizeof(szName), NULL, 0, szComment, sizeof(szComment));
-            if (returnCode == UNZ_OK)
+            if (SameSdName(Name, Pending)) { Queued = true; break; }
+        }
+        if (!Queued)
+        {
+            // A fresh batch keeps completion visible until new work arrives.
+            if (PendingArchives.empty() && !ArchiveOpen)
             {
-                String ArchiveSubFileName = String(szName);
-                String FinalFileName = String(szName);
-                // DEBUG_V(String("   ArchiveFileName: ") + ArchiveFileName);
-                // DEBUG_V(String("     FinalFileName: ") + FinalFileName);
-                // DEBUG_V(String("IsSpecialxLightsZipFile: ") + String(IsSpecialxLightsZipFile));
-                if(IsSpecialxLightsZipFile)
-                {
-                    // DEBUG_V("Modifying File Name");
-                    String Temp = ArchiveFileName;
-                    Temp.replace(".xlz", ".fseq");
-                    // DEBUG_V(String("                   Temp: ") + Temp);
-                    if(FinalFileName.equals(Temp))
-                    {
-                        IsSpecialxLightsZipFile = false;
-                    }
-                    else
-                    {
-                        FinalFileName = Temp;
-                    }
-                }
-                // DEBUG_V(String("IsSpecialxLightsZipFile: ") + String(IsSpecialxLightsZipFile));
-                // DEBUG_V(String("     ArchiveSubFileName: ") + ArchiveSubFileName);
-                // DEBUG_V(String("          FinalFileName: ") + FinalFileName);
-
-                c_FileMgr::SdInfo info;
-                FileMgr.GetSdInfo(info);
-                // DEBUG_V(String("Uncompressed Size: ") + String(fi.uncompressed_size));
-                // DEBUG_V(String("SD unused Size: ") + String(info.Available));
-                if(fi.uncompressed_size + 100 > info.Available)
-                {
-                    logcon (String(CN_stars) + F("Cannot unzip '") + FinalFileName + F("'. Not enough room on the SD card") + CN_stars);
-                    break;
-                }
-                tmElements_t FileDate = {0,0,0,0,0,0,0};
-                DosDateToTmuDate (fi.dosDate, &FileDate);
-                setTime(makeTime(FileDate));
-                FeedWDT();
-
-                FileMgr.DeleteSdFile(FinalFileName);
-
-                ProcessCurrentFileInZip(fi, ArchiveSubFileName);
-
-                if(IsSpecialxLightsZipFile)
-                {
-                    // DEBUG_V(String("Rename '") + ArchiveSubFileName + "' to '" + FinalFileName);
-                    FileMgr.RenameSdFile(ArchiveSubFileName, FinalFileName);
-                    // only a single file is alowed in an xlz zip file.
-                    break;
-                }
+                ++JobId;
+                FilesExtracted = ArchivesCompleted = ArchivesFailed = 0;
+                BytesWritten = TotalBytes = 0;
+                LastError.clear();
+                CurrentEntry.clear();
             }
-            returnCode = zip.gotoNextFile();
-        } // while more files...
-        zip.closeZIP();
-        // DEBUG_V("No more files in the zip");
+            PendingArchives.push_back(Name);
+        }
+    }
+    if (!PendingArchives.empty() && !ArchiveOpen)
+    {
+        CurrentArchive = PendingArchives.front();
+        CurrentState = State::Waiting;
+    }
+}
+
+void UnzipFiles::Poll()
+{
+    // Never discover a partially uploaded archive or compete with upload buffers.
+    if (!FileMgr.SdCardIsInstalled())
+    {
+        StatusGuard Guard(*this);
+        if (!PendingArchives.empty() || ArchiveOpen)
+        {
+            LastError = CurrentArchive + F(": SD card removed during extraction");
+            CloseArchive();
+            ++ArchivesFailed;
+            PendingArchives.clear();
+            UpdateTerminalState();
+        }
+        return;
+    }
+    if (FileMgr.IsUploadInProgress()) return;
+    StatusGuard Guard(*this);
+    // Upload reservation uses this same guard, so opening an archive and
+    // starting an upload cannot pass each other's activity checks.
+    if (FileMgr.IsUploadInProgress()) return;
+    if (ScanRequested.exchange(false)) DiscoverArchives();
+    if (PendingArchives.empty()) return;
+
+    if (!NetworkMgr.IsConnected())
+    {
+        CurrentState = State::Waiting;
+        return;
+    }
+    CurrentState = State::Extracting;
+    if (!InputsPaused)
+    {
+        // Close local playback files before any destination can be replaced.
+        // This pause reason composes with test mode and upload/service pauses.
+        InputMgr.SetFileExtractionPaused(true);
+        InputsPaused = true;
+    }
+    FeedWDT();
+    if (!ArchiveOpen)
+    {
+        ProcessZipFile(CurrentArchive);
+    }
+    else if (EntryOpen)
+    {
+        ProcessCurrentFileInZip(EntryInfo, ArchiveSubFileName);
+    }
+    else if (AdvanceEntry)
+    {
+        AdvanceEntry = false;
+        const int Code = zip.gotoNextFile();
+        if (Code == UNZ_END_OF_LIST_OF_FILE) FinishArchive();
+        else if (Code != UNZ_OK) Fail(F("Cannot read the next archive entry"));
     }
     else
     {
-        logcon("Could not open zip file.");
+        ProcessZipFile(CurrentArchive);
+    }
+}
+
+// Based on MartinMueller2003/ESPixelStick ad1caae1, ProcessZipFile.
+// Its archive/entry loops are resumed by Poll() to retain delayed extraction
+// and keep the GUI/OLED/main loop running between upstream extraction steps.
+void UnzipFiles::ProcessZipFile(String & ArchiveFileName)
+{
+    if (!ArchiveOpen)
+    {
+        CurrentEntry.clear();
+        ArchiveSubFileName.clear();
+        BytesWritten = TotalBytes = ArchiveFileCount = 0;
+        AdvanceEntry = false;
+        String LowerName = ArchiveFileName;
+        LowerName.toLowerCase();
+        IsXlightsArchive = LowerName.endsWith(".xlz");
+
+        // Upstream's 5% heap calculation, allocated when extraction starts.
+        // Bound each poll's work and avoid a zero-sized buffer on a small heap.
+#ifdef ARDUINO_ARCH_ESP8266
+        const uint32_t MaxAllocHeap = ESP.getMaxFreeBlockSize();
+#else
+        const uint32_t MaxAllocHeap = ESP.getMaxAllocHeap();
+#endif
+        BufferSize = uint32_t(float(MaxAllocHeap) * 0.05f) & 0xfffffc00;
+        BufferSize = max(uint32_t(1024), min(BufferSize, uint32_t(4096)));
+        pOutputBuffer = static_cast<uint8_t *>(malloc(BufferSize));
+        if (!pOutputBuffer) { Fail(F("Not enough memory to extract the archive")); return; }
+        logcon(String("Unzip file: '") + ArchiveFileName + "'");
+        if (zip.openZIP(ArchiveFileName.c_str(), _OpenZipFile, _CloseZipFile, _ReadZipFile, _SeekZipFile) != UNZ_OK)
+        {
+            Fail(F("Cannot open ZIP archive"));
+            return;
+        }
+        ArchiveOpen = true;
+        logcon("Files in this archive:");
+        if (zip.gotoFirstFile() != UNZ_OK)
+        {
+            Fail(F("Archive is empty or invalid"));
+            return;
+        }
+#ifdef SUPPORT_OLED
+        OLED.ShowToast("DECOMPRESSING", CurrentArchive);
+#endif
+        return;
     }
 
-    // DEBUG_END;
-} // Run
+    char Name[256] = {0};
+    EntryInfo = {};
+    if (zip.getFileInfo(&EntryInfo, Name, sizeof(Name), nullptr, 0, nullptr, 0) != UNZ_OK ||
+        EntryInfo.size_filename == 0 || EntryInfo.size_filename >= sizeof(Name))
+    {
+        Fail(F("Invalid or too long archive filename"));
+        return;
+    }
+    String EntryName(Name);
+    if (EntryName.length() != EntryInfo.size_filename)
+    {
+        Fail(F("Invalid archive filename"));
+        return;
+    }
+    for (unsigned Index = 0; Index < EntryName.length(); ++Index)
+    {
+        if (static_cast<uint8_t>(EntryName[Index]) < 32 || EntryName[Index] == 127)
+        {
+            Fail(F("Invalid archive filename"));
+            return;
+        }
+    }
+    if (!SafeEntryName(EntryName)) { Fail(F("Unsafe archive filename")); return; }
+    if (EntryName.endsWith("/")) { AdvanceEntry = true; return; }
 
-//-----------------------------------------------------------------------------
+    ArchiveSubFileName = EntryName;
+    CurrentEntry = EntryName;
+    if (IsXlightsArchive)
+    {
+        // Upstream extracts the inner file first, then renames it to the XLZ
+        // archive's name. Matching inner/final names require no rename.
+        CurrentEntry = ArchiveFileName.substring(0, ArchiveFileName.length() - 4) + ".fseq";
+        if (SameSdName(ArchiveSubFileName, CurrentEntry)) IsXlightsArchive = false;
+    }
+    if (EntryName.indexOf('/') >= 0)
+    {
+        Fail(F("ZIP files must contain files in the root directory"));
+        return;
+    }
+    String LowerTarget = CurrentEntry;
+    LowerTarget.toLowerCase();
+    String LowerInner = ArchiveSubFileName;
+    LowerInner.toLowerCase();
+    if (SameSdName(CurrentEntry, CurrentArchive) || SameSdName(ArchiveSubFileName, CurrentArchive) ||
+        LowerTarget.endsWith(".unzip.bak") || LowerInner.endsWith(".unzip.bak") ||
+        IsArchive(CurrentEntry) || IsArchive(ArchiveSubFileName))
+    {
+        Fail(F("Archive contains a reserved filename"));
+        return;
+    }
+
+    c_FileMgr::SdInfo SdInfo;
+    FileMgr.GetSdInfo(SdInfo);
+    if (uint64_t(EntryInfo.uncompressed_size) + 100 > SdInfo.Available)
+    {
+        Fail(F("Not enough free space on the SD card"));
+        return;
+    }
+    tmElements_t FileDate = {};
+    DosDateToTmuDate(EntryInfo.dosDate, &FileDate);
+    setTime(makeTime(FileDate));
+    FeedWDT();
+    FileMgr.DeleteSdFile(CurrentEntry);
+    // FileWrite uses O_CREAT without O_TRUNC. A retained inner file from an
+    // interrupted extraction must be removed before upstream writes it again.
+    if (!SameSdName(ArchiveSubFileName, CurrentEntry)) FileMgr.DeleteSdFile(ArchiveSubFileName);
+    ProcessCurrentFileInZip(EntryInfo, ArchiveSubFileName);
+}
+
+// Upstream ProcessCurrentFileInZip's open/read/write/close path. Poll() replaces
+// the inner do/while loop; byte counters also drive our existing GUI progress.
 void UnzipFiles::ProcessCurrentFileInZip(unz_file_info & fi, String & FileName)
 {
-    // DEBUG_START;
-    // DEBUG_V(String("open Filename: ") + FileName);
-
-    int BytesRead = 0;
-    uint32_t TotalBytesWritten = 0;
-
-    logcon(String("Uncompressing '") + FileName + "'" +
-    " - " + String(fi.compressed_size, DEC) +
-    "/" + String(fi.uncompressed_size, DEC) + " Started.\n");
-
-    do // once
+    if (!EntryOpen)
     {
-        int ReturnCode = zip.openCurrentFile();
-        if(ReturnCode != UNZ_OK)
+        BytesWritten = 0;
+        TotalBytes = fi.uncompressed_size;
+        logcon(String("Uncompressing '") + FileName + "' - " +
+            String(fi.compressed_size, DEC) + "/" + String(fi.uncompressed_size, DEC) + " Started.\n");
+        if (zip.openCurrentFile() != UNZ_OK)
         {
-            // DEBUG_V(String("ReturnCode: ") + String(ReturnCode));
-            logcon(FileName + F(" Failed."));
-            break;
+            Fail(F("Cannot open the compressed entry"));
+            return;
         }
-
-        c_FileMgr::FileId FileHandle;
-        FileMgr.OpenSdFile(FileName, c_FileMgr::FileMode::FileWrite, FileHandle, -1);
-        if(FileHandle == c_FileMgr::INVALID_FILE_HANDLE)
+        EntryOpen = true;
+        FileMgr.OpenSdFile(FileName, c_FileMgr::FileMode::FileWrite, OutputFile, -1);
+        if (OutputFile == c_FileMgr::INVALID_FILE_HANDLE)
         {
-            zip.closeCurrentFile();
-            logcon(String("Could not open '") + FileName + "' for writting");
-            break;
+            Fail(String("Could not open '") + FileName + "' for writing");
         }
+        return;
+    }
 
-        do
+    const int BytesRead = zip.readCurrentFile(pOutputBuffer, BufferSize);
+    if (BytesRead < 0) { Fail(F("Decompression failed (damaged archive)")); return; }
+    if (BytesRead > 0)
+    {
+        if (uint64_t(BytesWritten) + BytesRead > TotalBytes)
         {
-            BytesRead = zip.readCurrentFile(pOutputBuffer, BufferSize);
-            // DEBUG_V(String("BytesRead: ") + String(BytesRead));
-            if(BytesRead != FileMgr.WriteSdFile(FileHandle, pOutputBuffer, BytesRead))
-            {
-                logcon(String(F("Failed to write data to '")) + FileName + "'");
-                break;
-            }
-            TotalBytesWritten += BytesRead;
-            LOG_PORT.println(String("\033[Fprogress: ") + String(TotalBytesWritten));
-            LOG_PORT.flush();
+            Fail(F("Decompressed entry exceeds its advertised size (damaged archive)"));
+            return;
+        }
+        const uint64_t Written = FileMgr.WriteSdFile(OutputFile, pOutputBuffer, BytesRead);
+        if (Written != uint32_t(BytesRead))
+        {
+            Fail(String(F("Could not write the extracted file '")) + CurrentEntry +
+                F("' at byte ") + String(BytesWritten) + F(" (") + String(uint32_t(Written)) +
+                F("/") + String(BytesRead) + F(" bytes confirmed; SD write or sync failed)"));
+            return;
+        }
+        BytesWritten += BytesRead;
+        LOG_PORT.println(String("\033[Fprogress: ") + String(BytesWritten));
+        return;
+    }
+    FileMgr.CloseSdFile(OutputFile);
+    const int CloseResult = zip.closeCurrentFile();
+    EntryOpen = false;
+    if (CloseResult != UNZ_OK || BytesWritten != TotalBytes ||
+        FileMgr.GetSdFileSize(FileName) != TotalBytes)
+    {
+        Fail(F("Extracted file failed size or CRC verification"));
+        return;
+    }
+    if (IsXlightsArchive && !SameSdName(FileName, CurrentEntry))
+    {
+        FileMgr.RenameSdFile(FileName, CurrentEntry);
+        if (FileMgr.SdFileExists(FileName) || FileMgr.GetSdFileSize(CurrentEntry) != TotalBytes)
+        {
+            Fail(F("Cannot rename the extracted sequence file"));
+            return;
+        }
+    }
+    logcon(FileName + F(" - Done."));
+    ++FilesExtracted;
+    ++ArchiveFileCount;
+    // Like upstream, a renamed XLZ entry finishes the archive. When its inner
+    // name already matched, normal gotoNextFile traversal completes it instead.
+    if (IsXlightsArchive) FinishArchive();
+    else AdvanceEntry = true;
+}
 
-        } while (BytesRead > 0);
+void UnzipFiles::CloseArchive()
+{
+    if (OutputFile != c_FileMgr::INVALID_FILE_HANDLE) FileMgr.CloseSdFile(OutputFile);
+    if (EntryOpen) zip.closeCurrentFile();
+    EntryOpen = false;
+    if (ArchiveOpen) zip.closeZIP();
+    ArchiveOpen = false;
+    AdvanceEntry = false;
+    free(pOutputBuffer);
+    pOutputBuffer = nullptr;
+    BufferSize = 0;
+}
 
-        // DEBUG_FILE_HANDLE (FileHandle);
-        FileMgr.CloseSdFile(FileHandle);
-        zip.closeCurrentFile();
-        logcon(FileName + F(" - Done."));
-    } while(false);
+void UnzipFiles::UpdateTerminalState()
+{
+    if (!PendingArchives.empty())
+    {
+        CurrentArchive = PendingArchives.front();
+        CurrentEntry.clear();
+        BytesWritten = TotalBytes = 0;
+        CurrentState = State::Waiting;
+    }
+    else
+    {
+        CurrentState = ArchivesFailed ? State::Error : State::Complete;
+        FileMgr.RequestFseqListRebuild();
+        if (InputsPaused)
+        {
+            InputMgr.SetFileExtractionPaused(false);
+            InputsPaused = false;
+        }
+    }
+}
 
-    // DEBUG_V(String("Close Filename: ") + FileName);
-    // DEBUG_END;
-} // ProcessCurrentFileInZip
+void UnzipFiles::FinishArchive()
+{
+    if (ArchiveFileCount == 0) { Fail(F("Archive contains no sequence files")); return; }
+    CloseArchive();
+    // Remove the source after its extracted sequence(s) passed size/CRC/write checks.
+    FileMgr.DeleteSdFile(CurrentArchive);
+    ++ArchivesCompleted;
+#ifdef SUPPORT_OLED
+    OLED.ShowToast(" COMPLETED ", CurrentArchive);
+#endif
+    PendingArchives.erase(PendingArchives.begin());
+    UpdateTerminalState();
+}
+
+void UnzipFiles::Fail(const String & Reason)
+{
+    LastError = CurrentArchive + ": " + Reason;
+    logcon(String(F("Unzip failed: ")) + LastError);
+    CloseArchive();
+    ++ArchivesFailed;
+#ifdef SUPPORT_OLED
+    OLED.ShowToast("UNZIP FAILED", CurrentArchive);
+#endif
+    if (!PendingArchives.empty()) PendingArchives.erase(PendingArchives.begin());
+    UpdateTerminalState();
+}
+
+bool UnzipFiles::FileInUse(const String & FileName) const
+{
+    return ArchiveOpen && (SameSdName(FileName, CurrentArchive) ||
+        SameSdName(FileName, CurrentEntry) || SameSdName(FileName, ArchiveSubFileName));
+}
+
+bool UnzipFiles::IsFileInUse(const String & FileName)
+{
+    StatusGuard Guard(*this);
+    return FileInUse(FileName);
+}
+
+bool UnzipFiles::TryBeginUpload(const String & FileName, std::atomic<bool> & UploadInProgress)
+{
+    StatusGuard Guard(*this);
+    if (FileInUse(FileName)) return false;
+    UploadInProgress.store(true);
+    return true;
+}
+
+void UnzipFiles::GetStatus(JsonObject & Json)
+{
+    StatusGuard Guard(*this);
+    JsonObject Status = Json["unzip"].to<JsonObject>();
+    const char * Names[] = {"idle", "waiting", "extracting", "complete", "error"};
+    Status["state"] = Names[static_cast<unsigned>(CurrentState)];
+    Status["jobId"] = JobId;
+    Status["isUnzipping"] = CurrentState == State::Extracting;
+    Status["hasPending"] = !PendingArchives.empty() || ScanRequested.load();
+    Status["fileName"] = CurrentArchive;
+    Status["entryName"] = CurrentEntry;
+    Status["bytesWritten"] = BytesWritten;
+    Status["totalBytes"] = TotalBytes;
+    Status["filesExtracted"] = FilesExtracted;
+    Status["archivesCompleted"] = ArchivesCompleted;
+    Status["archivesFailed"] = ArchivesFailed;
+    Status["error"] = LastError;
+}
 
 //-----------------------------------------------------------------------------
 void * UnzipFiles::OpenZipFile(const char *FileName, int32_t *size)
 {
-    // DEBUG_START;
-    // DEBUG_V(String("  FileName: '") + String(FileName) + "'");
-
-    c_FileMgr::FileId FileHandle = c_FileMgr::INVALID_FILE_HANDLE;
-    FileMgr.OpenSdFile(FileName, c_FileMgr::FileMode::FileRead, FileHandle, -1);
-    if(FileHandle == c_FileMgr::INVALID_FILE_HANDLE)
+    *size = 0;
+    ArchiveSize = SeekPosition = 0;
+    c_FileMgr::FileId Handle = c_FileMgr::INVALID_FILE_HANDLE;
+    if (!FileMgr.OpenSdFile(FileName, c_FileMgr::FileMode::FileRead, Handle, -1)) return nullptr;
+    const uint64_t Length = FileMgr.GetSdFileSize(Handle);
+    // unzipLIB uses signed 32-bit offsets, including its end-of-file seek.
+    if (Length == 0 || Length > INT32_MAX)
     {
-        logcon(String("Could not open file for unzipping: '") + FileName + "'");
+        FileMgr.CloseSdFile(Handle);
+        return nullptr;
     }
-    else
-    {
-        *size = int32_t(FileMgr.GetSdFileSize(FileHandle));
-    }
+    ArchiveSize = *size = static_cast<int32_t>(Length);
+    return reinterpret_cast<void *>(static_cast<uintptr_t>(Handle));
+}
 
-    // DEBUG_V(String("FileHandle: ") + String(FileHandle));
-    // DEBUG_V(String("      size: ") + String(*size));
-
-    SeekPosition = 0;
-
-    // DEBUG_END;
-    return (void *)FileHandle;
-
-} // OpenZipFile
-
-//-----------------------------------------------------------------------------
 void UnzipFiles::CloseZipFile(void *p)
 {
-    // DEBUG_START;
+    auto Handle = static_cast<c_FileMgr::FileId>(reinterpret_cast<uintptr_t>(((ZIPFILE *)p)->fHandle));
+    FileMgr.CloseSdFile(Handle);
+    ArchiveSize = SeekPosition = 0;
+}
 
-    // DEBUG_V(String("         p: 0x") + String(uint32_t(p), HEX));
-
-    c_FileMgr::FileId FileHandle = (c_FileMgr::FileId)(((ZIPFILE *)p)->fHandle);
-    // DEBUG_V(String("FileHandle: ") + String(FileHandle));
-
-    // DEBUG_FILE_HANDLE (FileHandle);
-    FileMgr.CloseSdFile(FileHandle);
-    SeekPosition = 0;
-
-    // DEBUG_END;
-} // CloseZipFile
-
-//-----------------------------------------------------------------------------
 int32_t UnzipFiles::ReadZipFile(void *p, uint8_t *buffer, int32_t length)
 {
-    // DEBUG_START;
+    if (length <= 0 || SeekPosition < 0 || SeekPosition >= ArchiveSize) return 0;
+    const int32_t ToRead = min(length, ArchiveSize - SeekPosition);
+    const auto Handle = static_cast<c_FileMgr::FileId>(reinterpret_cast<uintptr_t>(((ZIPFILE *)p)->fHandle));
+    const uint64_t Read = FileMgr.ReadSdFile(Handle, buffer, ToRead, SeekPosition);
+    if (Read > uint32_t(ToRead)) return 0;
+    SeekPosition += Read;
+    return static_cast<int32_t>(Read);
+}
 
-    // DEBUG_V(String("         p: 0x") + String(uint32_t(p), HEX));
-
-    c_FileMgr::FileId FileHandle = (c_FileMgr::FileId)(((ZIPFILE *)p)->fHandle);
-    // DEBUG_V(String("FileHandle: ") + String(FileHandle));
-
-    // DEBUG_FILE_HANDLE(FileHandle);
-    size_t BytesRead = FileMgr.ReadSdFile(FileHandle, buffer, length, SeekPosition);
-    // DEBUG_V(String(" BytesRead: ") + String(BytesRead));
-
-    SeekPosition += BytesRead;
-
-    // DEBUG_END;
-    return BytesRead;
-
-} // ReadZipFile
-
-//-----------------------------------------------------------------------------
 int32_t UnzipFiles::SeekZipFile(void *p, int32_t position, int iType)
 {
-    // DEBUG_START;
-    SeekPosition = position;
-    // DEBUG_V(String("         p: 0x") + String(uint32_t(p), HEX));
-
-    // DEBUG_V(String("FileHandle: ") + String((c_FileMgr::FileId)(((ZIPFILE *)p)->fHandle)));
-    // DEBUG_V(String("  Position: ") + String(position));
-    // DEBUG_V(String("     iType: ") + String(iType));
-
-    // DEBUG_END;
-    return SeekPosition; // FileMgr.SeekSdFile(FileHandle, position, SeekMode(iType));
-} // SeekZipFile
+    (void)p;
+    const int64_t Base = iType == SEEK_SET ? 0 : iType == SEEK_CUR ? SeekPosition : ArchiveSize;
+    const int64_t Target = Base + position;
+    if ((iType != SEEK_SET && iType != SEEK_CUR && iType != SEEK_END) || Target < 0 || Target > ArchiveSize)
+        return -1;
+    SeekPosition = static_cast<int32_t>(Target);
+    return SeekPosition;
+}
 
 void UnzipFiles::DosDateToTmuDate(uint32_t DosDate, tmElements_t *ptm)
 {

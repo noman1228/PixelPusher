@@ -2,6 +2,15 @@
 
 #include <cstdint>
 
+static uint32_t TestMillis = 0;
+
+uint32_t millis()
+{
+    return TestMillis;
+}
+
+#include "../../../src/FastTimer.cpp"
+
 namespace
 {
 struct TimerModel
@@ -69,6 +78,55 @@ void testFastTimerCancel()
     TEST_ASSERT_EQUAL_UINT64(0, timer.end);
 }
 
+void testFastTimer32BitWrap()
+{
+    TestMillis = UINT32_MAX - 10U;
+    FastTimer timer;
+    timer.StartTimer(100U, false);
+
+    TestMillis = UINT32_MAX;
+    timer.UpdateRuntime();
+    TestMillis = 5U;
+    timer.UpdateRuntime();
+
+    TEST_ASSERT_EQUAL_UINT64(84U, timer.GetTimeRemaining());
+}
+
+void testFastTimerContinuousMissedPeriods()
+{
+    TestMillis = 1000U;
+    FastTimer timer;
+    timer.StartTimer(100U, true);
+
+    TestMillis = 1350U;
+    TEST_ASSERT_TRUE(timer.IsExpired());
+    TEST_ASSERT_EQUAL_UINT64(50U, timer.GetTimeRemaining());
+}
+
+void testFastTimerUpdateRuntimeUsesCriticalSection()
+{
+    FastTimerTestPort::reset();
+    TestMillis = 2000U;
+    FastTimer timer;
+    FastTimerTestPort::reset();
+    timer.UpdateRuntime();
+
+    TEST_ASSERT_EQUAL_UINT32(1U, FastTimerTestPort::enterCount());
+    TEST_ASSERT_EQUAL_UINT32(1U, FastTimerTestPort::exitCount());
+}
+
+void testFastTimerUpdateRuntimeSourceContract()
+{
+    const std::string header = readSrcProjectFile("include/FastTimer.hpp");
+    const std::string source = readSrcProjectFile("src/FastTimer.cpp");
+    TEST_ASSERT_TRUE(srcFileContainsAll(header,
+        {"uint64_t GetTimeRemaining", "void UpdateRuntime"}));
+    TEST_ASSERT_TRUE(srcFileContainsAll(source,
+        {"FastTimer::UpdateRuntime", "UINT32_MAX", "millis()",
+         "TakeProtection", "ReleaseProtection", "FastTimerSpinLock",
+         "portENTER_CRITICAL", "portEXIT_CRITICAL", "InterruptLock"}));
+}
+
 void testFastTimerSourceContract()
 {
     const std::string header = readSrcProjectFile("include/FastTimer.hpp");
@@ -79,7 +137,8 @@ void testFastTimerSourceContract()
     TEST_ASSERT_TRUE(srcFileContainsAll(source,
         {"FastTimer::FastTimer", "FastTimer::~FastTimer",
          "FastTimer::StartTimer", "FastTimer::IsExpired",
-         "FastTimer::CancelTimer", "FastTimer::GetTimeRemaining"}));
+         "FastTimer::CancelTimer", "FastTimer::GetTimeRemaining",
+         "FastTimer::UpdateRuntime"}));
 }
 
 int main()
@@ -88,6 +147,10 @@ int main()
     RUN_TEST(testFastTimerOneShot);
     RUN_TEST(testFastTimerContinuous);
     RUN_TEST(testFastTimerCancel);
+    RUN_TEST(testFastTimer32BitWrap);
+    RUN_TEST(testFastTimerContinuousMissedPeriods);
+    RUN_TEST(testFastTimerUpdateRuntimeUsesCriticalSection);
+    RUN_TEST(testFastTimerUpdateRuntimeSourceContract);
     RUN_TEST(testFastTimerSourceContract);
     RUN_TEST(test_FastTimer_CompleteFunctionContract);
     RUN_TEST(test_FastTimer_EveryOperationContract);

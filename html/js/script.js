@@ -1,4 +1,8 @@
+var ListOfLoadedOutputElements = [];
 var StatusRequestTimer = null;
+var StatusRequestInProgress = false;
+var UnzipStatusState = 'idle';
+var LastUnzipCompletionKey = '';
 var DiagTimer = null;
 var MonitorTransactionRequestInProgressId = 0;
 var PreviousMonitorTransactionRequestInProgressId = 0;
@@ -11,16 +15,20 @@ var System_Config = null;
 var Fseq_File_List = [];
 var selector = [];
 var ajaxQueue = $({}); // Create an empty jQuery object to act as a queue
-/**
- * @type {string[]}
- */
-var ListOfLoadedOutputElements = [];
 
 var SdCardIsInstalled = false;
 var FseqFileTransferStartTime = new Date();
 var ServerTransactionTimer = null;
 var FailedToCompleteServerTransaction = 0;
 var DocumentIsHidden = false;
+
+// Update the UI badge that shows how many files are selected
+function updateSelectedCount() {
+    const boxes = Array.from(document.querySelectorAll('#FileManagementTable input[type="checkbox"]'));
+    const count = boxes.filter(box => box.checked).length;
+    $('#FileSelectedCount').text(count);
+    $('#FileDeleteButton').toggleClass('disabled', count === 0);
+}
 
 // Drawing canvas - move to diagnostics
 var canvas = document.getElementById("canvas");
@@ -265,7 +273,7 @@ $(function ()
         $('#btn_network').prop("disabled", ValidateConfigFields($("#network #wifi input")));
     }));
 
-    $('#config').on("input", (function () {
+    $('#config').on("input change", (function () {
         $('#DeviceConfigSave').prop("disabled", ValidateConfigFields($('#config input')));
     }));
 
@@ -360,25 +368,13 @@ $(function ()
                     // console.log("File: " + file.name);
                     Dropzone.forElement('#filemanagementupload').removeAllFiles(true)
                     RequestListOfFiles();
+                    RequestStatusUpdate();
                 });
 
-                this.on('complete', function (file) {
+                this.on('complete', function () {
                     // console.log("complete");
                     // console.log("File: " + file.name);
                     $('#fseqprogress_fg').addClass("hidden");
-                    let extensionPosition = file.name.lastIndexOf(".");
-                    if(extensionPosition !== -1)
-                    {
-                        let extension = file.name.toLowerCase().slice(extensionPosition + 1);
-                        if(("zip" === extension) || ("xlz" === extension))
-                        {
-                            let RebootNow = confirm("Downloaded a zip file. Unzip requires a reboot.\nClick 'OK' to Reboot NOW.");
-                            if(RebootNow)
-                            {
-                                reboot();
-                            }
-                        }
-                    }
                     // let DeltaTime = (new Date().getTime() - FseqFileTransferStartTime.getTime()) / 1000;
                     // let rate = Math.floor((file.size / DeltaTime) / 1000);
                     // console.debug("Final Transfer Rate: " + rate + "KBps");
@@ -437,13 +433,29 @@ $(function ()
     $("#filemanagementupload").addClass("dropzone");
 
     $('#FileDeleteButton').on("click", (function () {
+        if ($('#FileDeleteButton').hasClass('disabled')) return;
         RequestFileDeletion();
     }));
+
+    // Keyboard shortcut: Ctrl/Cmd + A toggles select all when filemanagement is visible
+    $(document).on('keydown', function (e) {
+        // ignore when typing in input/textarea/select
+        if ($(e.target).is('input, textarea, select')) return;
+        if ((e.ctrlKey || e.metaKey) && (e.key === 'a' || e.key === 'A')) {
+            if ($('#filemanagement').is(':visible')) {
+                e.preventDefault();
+                const selBtn = document.getElementById('FileSelectAllButton');
+                if (selBtn) selBtn.click();
+            }
+        }
+    });
     /*
         $('#FileUploadButton').on("click", (function () {
             RequestFileUpload();
         }));
     */
+    TestModeUI.initialize();
+
     // Autoload tab based on URL hash
     let hash = window.location.hash;
     hash && $('ul.navbar-nav li a[href="' + hash + '"]').click();
@@ -455,6 +467,7 @@ $(function ()
         } else {
             DocumentIsHidden = false;
             SetServerTime();
+            RequestStatusUpdate();
         }
     });
 
@@ -625,38 +638,14 @@ function UpdateAdvancedOptionsMode(){
     let am = $('#AdvancedOptions');
     let AdvancedModeState = am.prop("checked");
 
-    const collection = document.getElementsByClassName('AdvancedMode');
-    $(collection).each(function (p, element)
-    {
-        // console.debug("Processing element: ", element);
-        if (true === AdvancedModeState)
-        {
-            $(element).removeClass("hidden");
+    $(".AdvancedMode").each(function () {
+        if (true === AdvancedModeState) {
+            $(this).removeClass("hidden");
         }
-        else
-        {
-            $(element).addClass("hidden");
+        else {
+            $(this).addClass("hidden");
         }
     });
-
-    $(ListOfLoadedOutputElements).each(function (p, element)
-    {
-        // console.debug("Processing loaded output element: ", element);
-        const subElements = $(element).find('.AdvancedMode');
-        $(subElements).each(function (p, element)
-        {
-            // console.debug("Processing loaded output element: ", element);
-            if (true === AdvancedModeState)
-            {
-                $(element).removeClass("hidden");
-            }
-            else
-            {
-                $(element).addClass("hidden");
-            }
-        });
-    });
-
 } // UpdateAdvancedOptionsMode
 
 function UpdateChannelCounts() {
@@ -731,7 +720,11 @@ function SendConfigFileToServer(FileName, DataString)
 
 function ProcessWindowChange(NextWindow) {
 
-    if (NextWindow === "#diag") {
+    if (NextWindow === "#testmode") {
+        TestModeUI.refresh();
+    }
+
+    else if (NextWindow === "#diag") {
     }
 
     else if (NextWindow === "#admin")
@@ -874,11 +867,12 @@ async function StartRequestingStatusUpdate()
 
 function RequestStatusUpdate()
 {
-    if ($('#home').is(':visible'))
+    // The extraction banner is shared by every tab. Keep one status request queued.
+    if (!DocumentIsHidden && !document.hidden && !StatusRequestInProgress)
     {
+        StatusRequestInProgress = true;
         // ask for a status update from the server
         let FileName = "XJ";
-        console.log("RequestStatusUpdate FileName: " + FileName);
 
         MonitorTransactionRequestInProgressId++;
 
@@ -889,7 +883,7 @@ function RequestStatusUpdate()
             mode: "cors", // no-cors, *cors, same-origin
             dataType: "json",
             timeout: 20000,
-            async: false,
+            async: true,
             headers: { 'Content-Type': 'application/json' },
             cache: "reload", // *default, no-cache, reload, force-cache, only-if-cached
             credentials: "same-origin", // include, *same-origin, omit
@@ -897,7 +891,6 @@ function RequestStatusUpdate()
             referrerPolicy: "no-referrer", // no-referrer, *no-referrer-when-downgrade, origin, origin-when-cross-origin, same-origin, strict-origin, strict-origin-when-cross-origin, unsafe-url
             success: function(response)
             {
-                console.log("RequestStatusUpdate: " + JSON.stringify(response));
                 FailedToCompleteServerTransaction = 0;
                 ProcessReceivedJsonStatusMessage(response);
             },
@@ -906,9 +899,16 @@ function RequestStatusUpdate()
                 FailedToCompleteServerTransaction ++;
                 console.error("Could not read Status file: " + FileName);
                 console.error("Error:", textStatus);
+                if (UnzipStatusState === 'waiting' || UnzipStatusState === 'extracting') {
+                    $('#unzipStatusConnection').text('Status update unavailable. Reconnecting…').removeClass('hidden');
+                }
+            },
+            complete: function()
+            {
+                StatusRequestInProgress = false;
             }
         });
-    } // end home (aka status) is visible
+    }
 
 } // RequestStatusUpdate
 
@@ -997,14 +997,16 @@ async function ProcessGetFileListResponse(JsonData) {
         let NamePattern = '<td><output type="text" id="FileName_' + (CurrentRowId) + '"></td>';
         let DatePattern = '<td><output type="text" id="FileDate_' + (CurrentRowId) + '"></td>';
         let SizePattern = '<td><output type="text" id="FileSize_' + (CurrentRowId) + '"></td>';
+        let StatusPattern = '<td><output type="text" id="FileStatus_' + (CurrentRowId) + '"></td>';
 
-        let rowPattern = '<tr>' + SelectedPattern + NamePattern + DatePattern + SizePattern + '</tr>';
+        let rowPattern = '<tr>' + SelectedPattern + NamePattern + DatePattern + SizePattern + StatusPattern + '</tr>';
         $('#FileManagementTable').append(rowPattern);
 
         try {
             $('#FileName_' + (CurrentRowId)).val(file.name);
             $('#FileDate_' + (CurrentRowId)).val(new Date(file.date * 1000).toLocaleString());
             $('#FileSize_' + (CurrentRowId)).val(file.length.toLocaleString());
+            ShowFileStatus('#FileStatus_' + (CurrentRowId), file.status);
             Fseq_File_List.push(file);
         }
         catch
@@ -1015,27 +1017,140 @@ async function ProcessGetFileListResponse(JsonData) {
         }
     }); // end foreach
 
+    // attach change handler to checkboxes to keep selection count up to date
+    try {
+        $('#FileManagementTable input[type="checkbox"]').off('change').on('change', function () { updateSelectedCount(); });
+    } catch (e) {
+        console.error('Failed to attach checkbox change handlers', e);
+    }
+
+    // initialize the selected count
+    updateSelectedCount();
+
+    // enable/disable delete button based on count
+    (function monitorDeleteButton() {
+        try {
+            const el = document.getElementById('FileSelectedCount');
+            const btn = $('#FileDeleteButton');
+            if (el && btn) {
+                const count = parseInt(el.textContent, 10) || 0;
+                if (count === 0) btn.addClass('disabled'); else btn.removeClass('disabled');
+            }
+        } catch (e) { /* ignore */ }
+    })();
+
     SetServerTime();
 
 } // ProcessGetFileListResponse
 
-async function RequestFileDeletion() {
+function ShowFileStatus(jqSelector, status) {
+    const StatusText = {
+        "convert": "Compressed: converted at the next restart",
+        "noroom": "Compressed: no room on the SD card to convert it",
+        "damaged": "Compressed: damaged, could not be converted",
+        "memory": "Compressed: not enough memory to convert it",
+        "carderror": "Compressed: SD card error during the conversion",
+        "unsupported": "Compressed in a way this controller cannot convert",
+        "toolarge": "Compressed: larger than 4 GB once converted",
+        "readonly": "Compressed: read only, so it cannot be replaced",
+        "name": "Compressed: the name is too long or cannot be opened",
+        "interrupted": "Compressed: the controller was reset while converting it",
+        "short": "Incomplete: shorter than its header says"
+    };
 
+    if ({}.hasOwnProperty.call(StatusText, status)) {
+        $(jqSelector).val(StatusText[status]);
+        $(jqSelector).css("color", status === "convert" ? "darkorange" : "red");
+        $(jqSelector).css("font-weight", "bold");
+    }
+    else {
+        $(jqSelector).val("");
+    }
+} // ShowFileStatus
+
+async function RequestFileDeletion() {
+    // Gather selected filenames
+    const selectedFiles = [];
     $('#FileManagementTable > tr').each(function (CurRowId) {
         if (true === $('#FileSelected_' + CurRowId).prop("checked")) {
             let name = $('#FileName_' + CurRowId).val().toString();
-            console.log("delete file: " + name);
-            SendCommand('file/delete/' + name);
-            $('#snackbar').modal();
-
-            setTimeout(function()
-            {
-                RequestListOfFiles();
-                $('#snackbar').modal('hide');
-            }, 5000);
-            // console.debug("delete Response: " + Response);
+            selectedFiles.push(name);
         }
     });
+
+    if (selectedFiles.length === 0) {
+        alert('No files selected');
+        return;
+    }
+
+    if (!confirm('Delete ' + selectedFiles.length + ' file(s)? This action cannot be undone.')) {
+        return;
+    }
+
+    // Show deletion modal and initial message
+    try { $('#fileDeleteMsg').text('Deleting files on the device...'); } catch(e) {}
+    $('#fileDeleteModal').modal('show');
+
+    // Delete sequentially, waiting for each response to avoid overloading the device
+    for (let i = 0; i < selectedFiles.length; i++) {
+        const name = selectedFiles[i];
+        try {
+            console.log('Deleting file:', name);
+            // update modal with progress
+            try { $('#fileDeleteMsg').text('Deleting file ' + (i+1) + ' of ' + selectedFiles.length + ': ' + name); } catch(e) {}
+            const resp = await fetch('file/delete/' + encodeURIComponent(name), { method: 'POST' });
+            if (!resp.ok) {
+                console.error('Failed to delete', name, resp.status, resp.statusText);
+                try { $('#fileDeleteMsg').text('Failed to delete ' + name + ' (' + resp.status + ')'); } catch(e) {}
+            }
+            else {
+                // update selected count and badge as we go
+                try {
+                    // decrement visual selected count
+                    const el = document.getElementById('FileSelectedCount');
+                    if (el) {
+                        const current = parseInt(el.textContent, 10) || 0;
+                        el.textContent = Math.max(0, current - 1);
+                    }
+                } catch(e) { }
+            }
+        }
+        catch (err) {
+            console.error('Exception deleting', name, err);
+        }
+
+        // small pause between deletes
+        await new Promise(resolve => setTimeout(resolve, 700));
+    }
+
+    // After sending deletes, wait for the device to become responsive again (in case it rebooted)
+    async function waitForDeviceResponse(timeoutMs = 60000, intervalMs = 2000) {
+        const start = Date.now();
+        while ((Date.now() - start) < timeoutMs) {
+            try {
+                const r = await fetch('XJ', { method: 'GET' });
+                if (r.ok) return true;
+            } catch (err) { /* ignore */ }
+            await new Promise(resolve => setTimeout(resolve, intervalMs));
+        }
+        return false;
+    }
+
+    const responded = await waitForDeviceResponse(60000, 2000);
+
+    if (responded) {
+        $('#fileDeleteMsg').text('Device is responding. Refreshing file list...');
+        setTimeout(function() { $('#fileDeleteModal').modal('hide'); }, 800);
+        RequestListOfFiles();
+    }
+    else {
+        $('#fileDeleteMsg').text('Timed out waiting for device. You may need to reconnect.');
+        // leave the modal visible for a short time to ensure user sees the message
+        setTimeout(function() { $('#fileDeleteModal').modal('hide'); }, 8000);
+        // Still attempt to refresh file list once more after timeout
+        setTimeout(RequestListOfFiles, 9000);
+    }
+
 } // RequestFileDeletion
 
 function ProcessModeConfigurationDatafppremote(channelConfig) {
@@ -1066,96 +1181,9 @@ function ProcessModeConfigurationDatafppremote(channelConfig) {
 
 } // ProcessModeConfigurationDatafppremote
 
-function ProcessModeConfigurationDataEffects(channelConfig) {
-    let jqSelector = "#currenteffect";
 
-    // remove the existing options
-    $(jqSelector).empty();
 
-    // for each option in the list
-    channelConfig.effects.forEach(function (listEntry) {
-        // add in a new entry
-        $(jqSelector).append('<option value="' + listEntry.name + '">' + listEntry.name + '</option>');
-    });
 
-    $(jqSelector).val(channelConfig.currenteffect);
-    SetEffectVisibility();
-
-    // set the current selector value
-    $(jqSelector).on("change", function()
-    {
-        SetEffectVisibility();
-    });
-
-    // set up the transitions table
-    $('#TransitionColorTable tbody').removeData();
-
-    channelConfig.transitions.forEach(element => {
-        // console.debug("Element.r = " + element.r);
-        // console.debug("Element.g = " + element.g);
-        // console.debug("Element.b = " + element.b);
-
-        let CurrentColor = "#" + ((element.r * 256 * 256) + (element.g * 256) + element.b).toString(16);
-        transitionAddRow(CurrentColor);
-    });
-
-    RenumberTransitionTable();
-
-    $('#AddTransitionBtn').off();
-    $('#AddTransitionBtn').on("click", (function () {
-        // console.debug("Add a transition");
-        transitionAddRow('#000000');
-        RenumberTransitionTable();
-    }));
-
-    // set up the marqueue groups table
-    $('#MarqueeGroupTable tbody').removeData();
-
-    channelConfig.MarqueeGroups.forEach(element => {
-        // console.debug("Element.r = " + element.r);
-        // console.debug("Element.g = " + element.g);
-        // console.debug("Element.b = " + element.b);
-        MarqueeGroupAddRow(element);
-    });
-
-    RenumberMarqueeGroupTable();
-
-    $('#AddMarqueeGroupBtn').off();
-    $('#AddMarqueeGroupBtn').on("click", (function () {
-        // console.debug("Add a MarqueeGroup button pressed");
-        let newMarqueeGroup = {};
-        newMarqueeGroup.brightness = 50;
-        newMarqueeGroup.brightnessEnd = 50;
-        newMarqueeGroup.pixel_count = 5;
-        newMarqueeGroup.color = {};
-        newMarqueeGroup.color.r = 128;
-        newMarqueeGroup.color.g = 128;
-        newMarqueeGroup.color.b = 128;
-        MarqueeGroupAddRow(newMarqueeGroup);
-        RenumberMarqueeGroupTable();
-    }));
-
-} // ProcessModeConfigurationDataEffects
-
-function SetEffectVisibility()
-{
-    let jqSelector = "#currenteffect";
-    if($(jqSelector).val()==="Marquee")
-    {
-        $("#MarqueeConfig").removeClass("hidden");
-        $("#TransitionsConfig").addClass("hidden");
-    }
-    else if($(jqSelector).val()==="Transition")
-    {
-        $("#MarqueeConfig").addClass("hidden");
-        $("#TransitionsConfig").removeClass("hidden");
-    }
-    else
-    {
-        $("#MarqueeConfig").addClass("hidden");
-        $("#TransitionsConfig").addClass("hidden");
-    }
-} // SetEffectVisibility
 
 function UUID() {
     var uuid = (function () {
@@ -1180,110 +1208,7 @@ function UUID() {
     };
 } // UUID
 
-function transitionAddRow(CurrentColor) {
 
-    // console.debug("length " + $('#TransitionColorTable tbody tr').length);
-
-    if (26 > $('#TransitionColorTable tbody tr').length) {
-        let CurrentRowId = 'UUID_' + UUID().toString().toUpperCase();
-        // console.debug("CurrentColor " + CurrentColor);
-
-        while (-1 !== CurrentRowId.indexOf("-")) {
-            CurrentRowId = CurrentRowId.replace("-", "_");
-        }
-
-        while (CurrentColor.length < 7) { CurrentColor = CurrentColor.replace("#", "#0"); }
-
-        let TransitionIdPattern = '<td>' + (CurrentRowId) + '</td>';
-        let TransitionColorPattern = '<td><input type="color" class="form-control is-valid" id="transitionColor_' + CurrentRowId + '" value="' + CurrentColor + '"></td>';
-        let TransitionDeletePattern = '<td><button type="Button" class="btn btn-primary" RowId="' + CurrentRowId + '" id="transitionDelete_' + CurrentRowId + '">Delete</button></td>';
-        let rowPattern = '<tr id="transitionRow_' + (CurrentRowId) + '" RowId="' + CurrentRowId + '"> ' + TransitionIdPattern + TransitionColorPattern + TransitionDeletePattern + '</tr> ';
-        $('#TransitionColorTable tbody tr:last').after(rowPattern);
-        $('#transitionDelete_' + CurrentRowId).on("click", (function () { transitionDeleteRow($(this)); }));
-    }
-} // transitionAddRow
-
-function transitionDeleteRow(button) {
-
-    let RowId = $(button).attr("RowId");
-    // console.debug("Got Click for CurrentRowId: " + RowId);
-    // console.debug("Length: " + $('#TransitionColorTable tbody tr').length);
-    // 3 = hdr+2 rows
-    if (3 < $('#TransitionColorTable tbody tr').length) {
-        $('#transitionRow_' + RowId).remove();
-        RenumberTransitionTable();
-    }
-
-} // transitionDeleteRow
-
-function RenumberTransitionTable() {
-    // renumber the table
-    // console.debug("Length " + $('#TransitionColorTable tbody tr').length);
-
-    $('#TransitionColorTable tbody tr').each(elementId => {
-        if (0 !== elementId) {
-            // console.debug(elementId);
-            $('#TransitionColorTable tbody tr:eq(' + elementId + ') td:eq(0)').html((elementId).toString());
-            if (4 > $('#TransitionColorTable tbody tr').length) {
-                $('#TransitionColorTable tbody tr:eq(' + elementId + ') td:eq(2)').hide();
-            }
-            else {
-                $('#TransitionColorTable tbody tr:eq(' + elementId + ') td:eq(2)').show();
-            }
-        }
-    });
-
-    if (26 > $('#TransitionColorTable tbody tr').length) {
-        $('#AddTransitionBtn').show();
-    }
-    else {
-        $('#AddTransitionBtn').hide();
-    }
-
-} // RenumberTransitionTable
-
-function MarqueeGroupAddRow(CurrentConfig) {
-
-    // console.debug("MarqueeGroupAddRow::MarqueeGroupTable length " + $('#MarqueeGroupTable tbody tr').length);
-    // 1 header row + 5 group rows
-    if (6 > $('#MarqueeGroupTable tbody tr').length) {
-        let CurrentRowId = 'UUID_' + UUID().toString().toUpperCase();
-        // console.debug("CurrentColor " + CurrentColor);
-
-        let CurrentGroupColor = "#" + ((CurrentConfig.color.r * 256 * 256) + (CurrentConfig.color.g * 256) + CurrentConfig.color.b).toString(16);
-
-        while (-1 !== CurrentRowId.indexOf("-"))
-        {
-            CurrentRowId = CurrentRowId.replace("-", "_");
-        }
-
-        while (CurrentGroupColor.length < 7) { CurrentGroupColor = CurrentGroupColor.replace("#", "#0"); }
-
-        let MarqueeGroupIdPattern           = '<td>' + (CurrentRowId) + '</td>';
-        let MarqueeGroupIntensityPattern    = '<td><input  type="number" class="form-control is-valid" id="MarqueeGroupIntensity_'    + CurrentRowId + '" step="1" min="0" max="100" value=75></input></td>';
-        let MarqueeGroupIntensityEndPattern = '<td><input  type="number" class="form-control is-valid" id="MarqueeGroupIntensityEnd_' + CurrentRowId + '" step="1" min="0" max="100" value=50></input></td>';
-        let MarqueeGroupCountPattern        = '<td><input  type="number" class="form-control is-valid" id="MarqueeGroupCount_'        + CurrentRowId + '" step="1" min="0" value=25></input></td>';
-        let MarqueeGroupColorPattern        = '<td><input  type="color"  class="form-control"          id="MarqueeGroupColor_'        + CurrentRowId + '" value=#999999></input></td>';
-        let MarqueeGroupDeletePattern       = '<td><button type="Button" class="btn btn-primary"       id="MarqueeGroupDelete_'       + CurrentRowId + '" RowId="' + CurrentRowId + '">Delete</button></td>';
-
-        // var rowPattern = '<tr>' + StartPattern + EndPattern + StartValuePattern + EndValuePattern + OutputPattern + '</tr>';
-        let rowPattern = '<tr id="MarqueeGroupRow_' + (CurrentRowId) + '" RowId="' + CurrentRowId + '">' + 
-                          MarqueeGroupIdPattern +
-                          MarqueeGroupIntensityPattern +
-                          MarqueeGroupIntensityEndPattern +
-                          MarqueeGroupCountPattern +
-                          MarqueeGroupColorPattern +
-                          MarqueeGroupDeletePattern +
-                          '</tr> ';
-        $('#MarqueeGroupTable tbody tr:last').after(rowPattern);
-        $('#MarqueeGroupDelete_' + CurrentRowId).on("click", function () { MarqueeGroupDeleteRow($(this)); });
-
-        $('#MarqueeGroupIntensity_' + (CurrentRowId)).val(CurrentConfig.brightness);
-        $('#MarqueeGroupIntensityEnd_' + (CurrentRowId)).val(CurrentConfig.brightnessEnd);
-        $('#MarqueeGroupCount_' + (CurrentRowId)).val(CurrentConfig.pixel_count);
-        $('#MarqueeGroupColor_' + (CurrentRowId)).val(CurrentGroupColor);
-    }
-} // MarqueeGroupAddRow
 
 function MarqueeGroupDeleteRow(button) {
     // console.debug("MarqueeGroupDeleteRow::MarqueeGroupTable length " + $('#MarqueeGroupTable tbody tr').length);
@@ -1463,13 +1388,6 @@ function ProcessInputConfig() {
     $('#ecb_polarity').val(Input_Config.ecb.polarity);
     $('#ecb_longPress').val(Input_Config.ecb.long);
 
-    if ({}.hasOwnProperty.call(Input_Config.channels[1][2], "tsensortopic")) {
-        $("#temperatureSensor").removeClass("hidden");
-    }
-    else {
-        $("#temperatureSensor").addClass("hidden");
-    }
-
 } // ProcessInputConfig
 
 function ProcessConfigElements(StartingElementId, channelConfig)
@@ -1575,11 +1493,6 @@ function ProcessModeConfigurationData(channelId, ChannelType, JsonConfig) {
         {
             ProcessModeConfigurationDatafppremote(channelConfig);
         }
-    }
-
-    else if ("effects" === ChannelTypeName) {
-        $('#ecb').removeClass("hidden");
-        ProcessModeConfigurationDataEffects(channelConfig);
     }
 
     else if ("relay" === ChannelTypeName) {
@@ -1788,7 +1701,7 @@ function LoadDeviceSetupSelectedOption(OptionListName, DisplayedChannelId)
     HtmlLoadFileName = HtmlLoadFileName + ".html";
     // console.debug("Adjusted HtmlLoadFileName: " + HtmlLoadFileName);
 
-    //TODO: Detect modules that don't require configuration - DDP, Alexa, ?
+    //TODO: Detect modules that don't require configuration - DDP, ?
     // try to load the field definition file for this channel type
     loadContentSync(HtmlLoadFileName, '#' + OptionListName + 'mode' + DisplayedChannelId, OptionListName, DisplayedChannelId);
 
@@ -1864,10 +1777,6 @@ function ExtractNetworkWiFiConfigFromHtmlPage() {
     wifi.ap_reboot = $('#network #wifi #ap_reboot').prop('checked');
     wifi.ap_timeout = parseInt($('#network #wifi #ap_timeout').val(), 10);
     wifi.StayInApMode = $('#network #wifi #StayInApMode').prop('checked');
-    wifi.roam = $('#network #wifi #roam').prop('checked');
-    wifi.roam_rssi = parseInt($('#network #wifi #roam_rssi').val(), 10);
-    wifi.roam_time = parseInt($('#network #wifi #roam_time').val(), 10);
-    wifi.roam_delta = parseInt($('#network #wifi #roam_delta').val(), 10);
 
     let CurrentRowId = 0;
     wifi.ApCredentials.forEach(ApCredential =>
@@ -2010,102 +1919,6 @@ function ExtractChannelConfigFromHtmlPage(JsonConfig, SectionName) {
                 ExtractConfigFromHtmlPages(elementids, modeControlName, ChannelConfig);
             }
         }
-        else if (ChannelConfig.type === "Effects")
-        {
-            // transitions need extra processing
-            ExtractConfigFromHtmlPages(elementids, modeControlName, ChannelConfig);
-
-            // the auto export adds the add color button to the structure. Remove it.
-            delete ChannelConfig["AddTransitionBtn"];
-            delete ChannelConfig["AddMarqueeGroupBtn"];
-
-            // build a new transitions array
-            const transitions = [];
-            transitions.length = $('#TransitionColorTable tbody tr').length - 1;
-            let elementId = 0; // row counter into the json array
-
-            $('#TransitionColorTable tbody tr').each(function () {
-                let CurRow = $(this)[0];
-                let RowId = $(CurRow).attr("RowId");
-
-                if (undefined !== RowId) {
-                    // console.debug("RowId = " + RowId);
-
-                    let DeleteButtonName = 'transitionDelete_' + RowId;
-                    let elementName = 'transitionColor_' + RowId;
-                    // console.debug("DeleteButtonName = " + DeleteButtonName);
-                    // console.debug("elementName = " + elementName);
-
-                    // the auto export adds the delete and raw color data to the structure. Remove it.
-                    delete ChannelConfig[DeleteButtonName];
-                    delete ChannelConfig[elementName];
-
-                    let HexValue = $('#' + elementName).val();
-
-                    // console.debug("HexValue = " + HexValue);
-                    // console.debug("r = " + hexToRgb(HexValue).r);
-                    // console.debug("g = " + hexToRgb(HexValue).g);
-                    // console.debug("b = " + hexToRgb(HexValue).b);
-                    transitions[elementId] = {};
-                    let transition = transitions[elementId];
-                    transition.r = hexToRgb(HexValue).r;
-                    transition.g = hexToRgb(HexValue).g;
-                    transition.b = hexToRgb(HexValue).b;
-                    elementId++;
-                }
-            });
-
-            ChannelConfig.transitions = transitions;
-
-            // build a new MarqueeGroup array
-            const MarqueeGroups = [];
-            MarqueeGroups.length = $('#MarqueeGroupTable tbody tr').length - 1;
-            elementId = 0; // row counter into the json array
-
-            delete ChannelConfig["MarqueeGroups"];
-
-            $('#MarqueeGroupTable tbody tr').each(function () {
-                let CurRow = $(this)[0];
-                let RowId = $(CurRow).attr("RowId");
-
-                if (undefined !== RowId) {
-                    // console.debug("RowId = " + RowId);
-                    let DeleteButtonName = 'MarqueeGroupDelete_' + RowId;
-                    let ColorElementName = 'MarqueeGroupColor_' + RowId;
-                    // console.debug("DeleteButtonName = " + DeleteButtonName);
-                    // console.debug("elementName = " + elementName);
-
-                    // the auto export adds the delete and table data to the structure. Remove it.
-                    delete ChannelConfig[DeleteButtonName];
-                    delete ChannelConfig['MarqueeGroupIntensity_' + (RowId)];
-                    delete ChannelConfig['MarqueeGroupIntensityEnd_' + (RowId)];
-                    delete ChannelConfig['MarqueeGroupCount_' + (RowId)];
-                    delete ChannelConfig['MarqueeGroupColor_' + (RowId)];
-
-                    let HexValue = $('#' + ColorElementName).val();
-
-                    // console.debug("HexValue = " + HexValue);
-                    // console.debug("r = " + hexToRgb(HexValue).r);
-                    // console.debug("g = " + hexToRgb(HexValue).g);
-                    // console.debug("b = " + hexToRgb(HexValue).b);
-
-                    MarqueeGroups[elementId] = {};
-                    let MarqueeGroup = MarqueeGroups[elementId];
-
-                    MarqueeGroup.brightness = parseFloat($('#MarqueeGroupIntensity_' + (RowId)).val());
-                    MarqueeGroup.brightnessEnd = parseFloat($('#MarqueeGroupIntensityEnd_' + (RowId)).val());
-                    MarqueeGroup.pixel_count = parseInt($('#MarqueeGroupCount_' + (RowId)).val());
-
-                    MarqueeGroup.color = {};
-                    MarqueeGroup.color.r = hexToRgb(HexValue).r;
-                    MarqueeGroup.color.g = hexToRgb(HexValue).g;
-                    MarqueeGroup.color.b = hexToRgb(HexValue).b;
-                    elementId++;
-                }
-            });
-
-            ChannelConfig.MarqueeGroups = MarqueeGroups;
-        }
         else
         {
             ExtractConfigFromHtmlPages(elementids, modeControlName, ChannelConfig);
@@ -2174,7 +1987,7 @@ function ValidateConfigFields(ElementList) {
         let ChildElement = ElementList[ChildElementId];
         // let ChildType = ChildElement.type;
 
-        if ((ChildElement.validity.valid !== undefined) && (!$(ChildElement).hasClass('hidden'))) {
+        if ((ChildElement.validity.valid !== undefined) && (0 === $(ChildElement).closest('.hidden').length)) {
             // console.debug("ChildElement.validity.valid: " + ChildElement.validity.valid);
             if (false === ChildElement.validity.valid) {
                 // console.debug("          Element: " + ChildElement.id);
@@ -2269,6 +2082,16 @@ function drawStream(streamData) {
             ctx.fillRect(10 + (col * size), 10 + (row * size), size - 1, size - 1);
         }
     }
+    else if ($("#diag #viewStyle option:selected").val() === "rgbcc") {
+        maxDisplay = Math.min(streamData.length, (cols * Math.floor((canvas.height - 30) / size)) * 5);
+        for (let i = 0; i < maxDisplay; i += 5) {
+            let WhiteLevel = Math.max(streamData[i + 3], streamData[i + 4]);
+            ctx.fillStyle = 'rgb(' + Math.max(streamData[i + 0], WhiteLevel) + ',' + Math.max(streamData[i + 1], WhiteLevel) + ',' + Math.max(streamData[i + 2], WhiteLevel) + ')';
+            let col = (i / 5) % cols;
+            let row = Math.floor((i / 5) / cols);
+            ctx.fillRect(10 + (col * size), 10 + (row * size), size - 1, size - 1);
+        }
+    }
     else {
         maxDisplay = Math.min(streamData.length, (cols * Math.floor((canvas.height - 30) / size)));
         for (let i = 0; i < maxDisplay; i++) {
@@ -2300,7 +2123,6 @@ function ProcessReceivedJsonAdminMessage(data)
 
     $('#version').text(AdminInfo.version);
     $('#built').text(AdminInfo.built);
-    $('#commit').text(AdminInfo.commit ? AdminInfo.commit : "not recorded in this build");
     $('#arch').text(AdminInfo.arch);
     $('#usedflashsize').text(AdminInfo.usedflashsize);
     $('#realflashsize').text(AdminInfo.realflashsize);
@@ -2316,14 +2138,100 @@ function ProcessReceivedJsonAdminMessage(data)
 
 } // ProcessReceivedJsonAdminMessage
 
+function ProcessUnzipStatus(Unzip, networkConnected) {
+    const state = Unzip && Unzip.state || 'idle';
+    const indicator = $('#unzipStatusIndicator');
+    UnzipStatusState = state;
+    $('#unzipStatusConnection').addClass('hidden').text('');
+    indicator.removeClass('alert-info alert-warning alert-success alert-danger')
+        .toggleClass('hidden', !['waiting', 'extracting', 'complete', 'error'].includes(state));
+    const extracting = state === 'extracting';
+    $('#unzipStatusProgress').toggleClass('hidden', !extracting);
+    if (!Unzip || state === 'idle') {
+        LastUnzipCompletionKey = '';
+        return;
+    }
+
+    const archive = Unzip.fileName || 'archive';
+    const written = Math.max(0, Number(Unzip.bytesWritten) || 0);
+    const total = Math.max(0, Number(Unzip.totalBytes) || 0);
+    const percent = total ? Math.min(100, Math.floor(written * 100 / total)) : 0;
+    const files = Math.max(0, Number(Unzip.filesExtracted) || 0);
+    let title = '';
+    let detail = '';
+    let style = 'alert-info';
+    if (state === 'waiting') {
+        title = 'Extraction queued: ' + archive;
+        detail = networkConnected ? 'Waiting to begin extraction after file transfers finish.' : 'Waiting for a network connection…';
+    } else if (extracting) {
+        title = 'Extracting: ' + archive;
+        detail = (Unzip.entryName || 'Opening archive…') +
+            (total ? ' — ' + percent + '% (' + written.toLocaleString() + ' / ' + total.toLocaleString() + ' bytes)' : '') +
+            (files ? ' · ' + files + ' file' + (files === 1 ? '' : 's') + ' extracted' : '');
+        style = 'alert-warning';
+    } else if (state === 'complete') {
+        title = 'Extraction complete: ' + archive;
+        detail = files + ' file' + (files === 1 ? '' : 's') + ' ready.';
+        style = 'alert-success';
+    } else if (state === 'error') {
+        title = Number(Unzip.archivesFailed) > 0 ? 'Extraction needs attention' : 'Extraction failed: ' + archive;
+        detail = Unzip.error || 'The archive could not be extracted. Check the archive and available SD card space.';
+        style = 'alert-danger';
+    }
+    indicator.addClass(style);
+    $('#unzipStatusTitle').text(title);
+    $('#unzipStatusDetail').text(detail);
+    $('#unzipStatusProgressBar').css('width', percent + '%').attr('aria-valuenow', percent).text(percent + '%');
+
+    if (state === 'complete' || state === 'error') {
+        const key = JSON.stringify([Unzip.jobId, state, archive, files, written]);
+        if (key !== LastUnzipCompletionKey) {
+            LastUnzipCompletionKey = key;
+            RequestListOfFiles();
+        }
+    } else {
+        LastUnzipCompletionKey = '';
+    }
+} // ProcessUnzipStatus
+
 function ProcessReceivedJsonStatusMessage(JsonStat) {
     // let JsonStat = JSON.parse(data);
     let Status = JsonStat.status;
     let System = Status.system;
     let Network = System.network;
     let Wifi = Network.wifi;
-    let Ethernet = Network.wifi;
+    let Ethernet = Network.eth || null;
+    ProcessUnzipStatus(System.unzip, Boolean(Wifi && Wifi.connected || Ethernet && Ethernet.connected));
 
+    // --- Network Status Indicator Logic ---
+    let indicator = $('#networkStatusIndicator');
+    let ethEnabled = Ethernet && Ethernet.enabled !== undefined ? Ethernet.enabled : (Ethernet !== null);
+    let ethConnected = Ethernet && Ethernet.connected;
+    let wifiEnabled = Wifi && Wifi.enabled;
+    let wifiConnected = Wifi && Wifi.connected;
+    let statusText = '';
+    let statusClass = '';
+    if (ethEnabled && ethConnected) {
+        statusText = 'Ethernet Connected';
+        statusClass = 'alert-success';
+    } else if (ethEnabled && !ethConnected) {
+        statusText = 'Ethernet Connecting...';
+        statusClass = 'alert-warning';
+    } else if (wifiEnabled && wifiConnected) {
+        statusText = 'WiFi Connected (Fallback)';
+        statusClass = 'alert-info';
+    } else if (wifiEnabled && !wifiConnected) {
+        statusText = 'WiFi Connecting...';
+        statusClass = 'alert-warning';
+    } else {
+        statusText = 'No Network Connection';
+        statusClass = 'alert-danger';
+    }
+    indicator.removeClass('alert-success alert-warning alert-info alert-danger');
+    indicator.addClass('alert ' + statusClass);
+    indicator.text(statusText);
+
+    // --- Existing WiFi/Ethernet status logic ---
     let rssi = Wifi.rssi;
     let quality = rssi + 100;
 
@@ -2334,17 +2242,13 @@ function ProcessReceivedJsonStatusMessage(JsonStat) {
         quality = 100;
     }
 
-    $('#w_state').text(Wifi.state);
+    $('#w_connected').text((true === Wifi.connected) ? "Yes" : "No");
     $('#w_hostname').text(Wifi.hostname);
     $('#w_rssi').text(rssi);
     $('#w_quality').text(rssiToPercent[quality]);
     $('#w_ssid').text(Wifi.ssid);
-    $('#w_bssid').text(Wifi.bssid);
-    $('#w_channel').text(Wifi.channel);
     $('#w_ip').text(Wifi.ip);
     $('#w_subnet').text(Wifi.subnet);
-    $('#w_gateway').text(Wifi.gateway);
-    $('#w_dns').text(Wifi.dns);
     $('#w_mac').text(Wifi.mac);
 
     if ({}.hasOwnProperty.call(Network, 'eth')) {
@@ -2428,6 +2332,26 @@ function ProcessReceivedJsonStatusMessage(JsonStat) {
         $('#x_temperature').addClass("hidden");
     }
 
+    if ({}.hasOwnProperty.call(System, 'fseqconvert')) {
+        let Convert = System.fseqconvert;
+        let Text = (0 === Convert.count) ? "An uploaded archive. " :
+            Convert.count + ((1 === Convert.count) ? " file, " : " files, ") + BytesToMB(Convert.kb * 1024) + " MB. ";
+        if (Convert.seconds >= 0) {
+            Text += "Restarting in " + Convert.seconds + " s to process; offline until that is done.";
+        }
+        else if (-2 === Convert.seconds) {
+            Text += "Restart waiting for idle controller or next restart.";
+        }
+        else {
+            Text += "Processed at the next restart.";
+        }
+        $('#x_fseqconvert').text(Text);
+        $('#r_fseqconvert').removeClass("hidden");
+    }
+    else {
+        $('#r_fseqconvert').addClass("hidden");
+    }
+
     if (true === System.SDinstalled) {
         $("#li-filemanagement").removeClass("hidden");
     }
@@ -2481,7 +2405,6 @@ function ProcessReceivedJsonStatusMessage(JsonStat) {
     InputStatus = Status.input[1];
     $('#LocalPlayListPlayerStatus').addClass("hidden");
     $('#LocalFilePlayerStatus').addClass("hidden");
-    $('#LocalEffectPlayerStatus').addClass("hidden");
     $('#PausedPlayerStatus').addClass("hidden");
     $('#FPPRemoteStatus').addClass("hidden");
 
@@ -2515,35 +2438,66 @@ function ProcessReceivedJsonStatusMessage(JsonStat) {
             $('#localFilePlayerPlayedfilecount').text(FilePlayerStatus.count);
             $('#localFilePlayerlasterror').text(FilePlayerStatus.errors);
         }
-
-        else if ({}.hasOwnProperty.call(PlayerStatus, 'PlayList')) {
-            $('#LocalPlayListPlayerStatus').removeClass("hidden");
-            $('#LocalFilePlayerStatus').removeClass("hidden");
-            $('#localFilePlayerlasterror').addClass("hidden");
-
-            let PlayListPlayerStatus = PlayerStatus.PlayList;
-            $('#localPlayListName').text(PlayListPlayerStatus.name);
-            $('#localPlayListEntry').text(PlayListPlayerStatus.entry);
-            $('#localPlayListCount').text(PlayListPlayerStatus.count);
-
-            let FilePlayerStatus = PlayListPlayerStatus.File;
-            $('#localFilePlayerFilename').text(FilePlayerStatus.current_sequence);
-            $('#localFilePlayerTimeElapsed').text(FilePlayerStatus.time_elapsed);
-            $('#localFilePlayerTimeRemaining').text(FilePlayerStatus.time_remaining);
-            $('#localFilePlayerPlayedfilecount').text(FilePlayerStatus.PlayedFileCount);
+        else if (Object.prototype.hasOwnProperty.call(PlayerStatus, 'PlayList')) {
+            const playlist = PlayerStatus.PlayList;
+            $('#LocalPlayListPlayerStatus').removeClass('hidden');
+            $('#localPlayListName').text(playlist.name);
+            $('#localPlayListEntry').text(playlist.entry);
+            $('#localPlayListCount').text(playlist.count);
+            $('#localPlayListRepeat').text(playlist.repeat ?? '');
+            $('#xfppremotelasterror').text(playlist.errors ?? '');
+            if (playlist.File) {
+                const file = playlist.File;
+                $('#LocalFilePlayerStatus').removeClass('hidden');
+                $('#localFilePlayerlasterror').addClass('hidden');
+                $('#localFilePlayerFilename').text(file.current_sequence);
+                $('#localFilePlayerTimeElapsed').text(file.time_elapsed);
+                $('#localFilePlayerTimeRemaining').text(file.time_remaining);
+                $('#localFilePlayerPlayedfilecount').text(file.PlayedFileCount ?? file.count);
+            }
+        }
+        else {
+            $('#LocalFilePlayerStatus').addClass("hidden");
         }
 
-        else if ({}.hasOwnProperty.call(PlayerStatus, 'Effect')) {
+        if ({}.hasOwnProperty.call(PlayerStatus, 'Effect')) {
             $('#LocalEffectPlayerStatus').removeClass("hidden");
 
             $('#localFilePlayerEffectName').text(PlayerStatus.Effect.currenteffect);
             $('#localFilePlayerEffectTimeRemaining').text(PlayerStatus.Effect.TimeRemaining);
         }
+        else {
+            $('#LocalEffectPlayerStatus').addClass("hidden")
+        }
 
-        else if ({}.hasOwnProperty.call(PlayerStatus, 'Paused')) {
+        if ({}.hasOwnProperty.call(PlayerStatus, 'Paused')) {
             $('#PausedPlayerStatus').removeClass("hidden");
 
             $('#PausedTimeRemaining').text(PlayerStatus.Paused.TimeRemaining);
+        }
+        else {
+            $('#PausedPlayerStatus').addClass("hidden")
+        }
+    }
+    else {
+        $('#LocalPlayListPlayerStatus').addClass("hidden");
+        $('#LocalFilePlayerStatus').addClass("hidden");
+            $('#PausedPlayerStatus').addClass("hidden");
+        $('#FPPRemoteStatus').addClass("hidden");
+    }
+
+    let OutputStatus = Status.output[1];
+    if(undefined !== OutputStatus)
+    {
+        if ({}.hasOwnProperty.call(OutputStatus, 'Relay')) {
+            $('#RelayStatus').removeClass("hidden")
+
+            OutputStatus.Relay.forEach(function (currentRelay) {
+                $('#RelayValue_' + currentRelay.id).text(currentRelay.activevalue);
+            });
+        }
+        else {
+            $('#RelayStatus').addClass("hidden")
         }
     }
 
@@ -2682,3 +2636,271 @@ $('#confirm-reset .btn-ok').on("click", (function () {
     showReboot();
     SendCommand('X7');
 }));
+
+// Test requests are serialized so an older status reply cannot undo a Start or Stop.
+const TestModeUI = (function () {
+    let status = null;
+    let connected = false;
+    let busy = false;
+    let commandBusy = false;
+    let stopQueued = false;
+    let countLiveRequested = false;
+    let pendingCount = null;
+    let stopping = false;
+    let countInFlight = '';
+    let confirmedCount = '';
+    let dirty = false;
+    let draftRevision = 0;
+    let outputsKey = '';
+    let lastPoll = 0;
+    const labels = {
+        red: 'Solid Red', green: 'Solid Green', blue: 'Solid Blue', white: 'Solid White',
+        rgb: 'Red / Green / Blue Cycle', chase: 'Chasing White Segment', pixel: 'Blink One White LED', count: 'Count LEDs'
+    };
+
+    function configuredOutputs() {
+        return status ? status.outputs.filter(output => output.pixels > 0) : [];
+    }
+
+    function selectedOutput() {
+        const id = Number($('#testmode-output').val());
+        return configuredOutputs().find(output => output.id === id);
+    }
+
+    function showError(message) {
+        $('#testmode-error').text(message).toggleClass('hidden', !message);
+    }
+
+    function updateFields() {
+        const pattern = $('#testmode-pattern').val();
+        const pixel = pattern === 'pixel';
+        const count = pattern === 'count';
+        const animated = pixel || pattern === 'chase' || pattern === 'rgb';
+        const output = selectedOutput();
+        $('#testmode-pattern, #testmode-output, #testmode-brightness').prop('disabled', commandBusy);
+        $('#testmode-pixel-group').toggleClass('hidden', !pixel);
+        $('#testmode-pixel').prop('disabled', !pixel || commandBusy).attr('max', output ? output.pixels : 1);
+        $('#testmode-pixel-help').text(output ? 'Choose LED 1 through ' + output.pixels + ' on this output.' : 'Choose one output to locate an LED.');
+        $('#testmode-count-position-group, #testmode-count-size-group').toggleClass('hidden', !count);
+        const lastPixel = output ? output.pixels : 1;
+        const position = Math.max(1, Math.min(lastPixel, Number($('#testmode-count-position').val()) || 1));
+        const size = Math.max(1, Math.min(5, Number($('#testmode-count-size').val()) || 1));
+        $('#testmode-count-position').attr('max', lastPixel).val(position).prop('disabled', !count || !connected || !output);
+        $('#testmode-count-size').val(size).prop('disabled', !count || !connected || !output);
+        $('#testmode-count-position-value').text(position);
+        $('#testmode-count-size-value').text(size);
+        const end = Math.min(lastPixel, position + size - 1);
+        $('#testmode-count-range').text(output ? 'LEDs ' + position + '–' + end + ' of ' + lastPixel + ' · ' + (end - position + 1) + ' lit' : 'Choose one pixel output.');
+        $('#testmode-interval-group').toggleClass('hidden', !animated);
+        $('#testmode-interval').prop('disabled', !animated || commandBusy);
+        $('#testmode-segment-group').toggleClass('hidden', pattern !== 'chase');
+        $('#testmode-segment').prop('disabled', pattern !== 'chase' || commandBusy);
+        $('#testmode-start').prop('disabled', busy || !connected || !configuredOutputs().length)
+            .text(status && status.active ? 'Apply Test' : 'Start Test');
+        $('.testmode-stop').prop('disabled', commandBusy && stopQueued);
+        const total = configuredOutputs().reduce((sum, item) => sum + item.pixels, 0);
+        $('#testmode-output-help').text(!status ? 'Loading configured outputs…' :
+            !configuredOutputs().length ? 'No pixel outputs are configured. Configure an output in Device Setup first.' :
+            output ? output.pixels + ' configured LEDs on this output.' :
+            total + ' configured LEDs across ' + configuredOutputs().length + ' pixel outputs.');
+    }
+
+    function displayStatus(data, syncFields) {
+        if (!data || typeof data.active !== 'boolean' || !Array.isArray(data.outputs)) {
+            throw new Error('The controller returned an invalid Test Mode status.');
+        }
+        status = data;
+        connected = true;
+        showError('');
+        const key = JSON.stringify(data.outputs);
+        if (key !== outputsKey) {
+            const previous = $('#testmode-output').val();
+            const select = $('#testmode-output').empty();
+            select.append($('<option>').val(-1).text('All Pixel Outputs'));
+            configuredOutputs().forEach(output => {
+                select.append($('<option>').val(output.id).text('Output ' + (output.id + 1) + ' — ' + output.name + ' (' + output.pixels + ' LEDs)'));
+            });
+            select.val(previous);
+            if (select.val() === null) select.val(-1);
+            outputsKey = key;
+        }
+        const output = data.outputs.find(item => item.id === data.output);
+        if (syncFields || !dirty) {
+            $('#testmode-pattern').val(data.pattern);
+            $('#testmode-output').val(data.output);
+            $('#testmode-pixel').val(data.pixel);
+            $('#testmode-brightness').val(data.brightness);
+            $('#testmode-interval').val(data.interval);
+            $('#testmode-segment').val(data.segment);
+            $('#testmode-count-position').attr('max', output ? output.pixels : 1).val(data.pixel);
+            $('#testmode-count-size').val(data.pattern === 'count' ? data.segment : 1);
+        }
+        if (!data.active || data.pattern !== 'count') countLiveRequested = false;
+        else if ((syncFields || !dirty) && !stopping) countLiveRequested = true;
+        confirmedCount = data.active && data.pattern === 'count' ? countKey(data) : '';
+        const target = data.output === -1 ? 'all pixel outputs' : 'output ' + (data.output + 1);
+        const detail = (labels[data.pattern] || data.pattern) + ' · ' + target +
+            (data.pattern === 'pixel' ? ' · LED ' + data.pixel :
+                data.pattern === 'count' && output ? ' · LEDs ' + data.pixel + '–' + Math.min(output.pixels, data.pixel + data.segment - 1) : '');
+        $('#testmode-banner').toggleClass('hidden', !data.active);
+        $('#testmode-banner-detail').text(detail + '. Normal traffic is paused.');
+        $('#testmode-status').text(data.active ? 'Running: ' + detail + '.' : 'Stopped. Normal operation is enabled.');
+        // Do not silently change an invalid draft when another browser changes the outputs.
+        if (data.active && data.output !== -1 && !output) {
+            showError('The running test output is no longer configured. Stop the test and choose an available output.');
+        }
+        updateFields();
+    }
+
+    function request(method, data) {
+        if (busy) return;
+        busy = true;
+        commandBusy = method === 'POST';
+        countInFlight = commandBusy && data.active && data.pattern === 'count' ? countKey(data) : '';
+        const submittedRevision = draftRevision;
+        lastPoll = Date.now();
+        if (commandBusy) {
+            showError('');
+            $('#testmode-status').text(data.active ? 'Starting test…' : 'Stopping test…');
+        }
+        updateFields();
+        $.ajax({
+            url: 'api/testmode', type: method, data: data, dataType: 'json', cache: false, timeout: 8000
+        }).done(function (response) {
+            try {
+                const applied = method === 'POST' && data.active && submittedRevision === draftRevision;
+                displayStatus(response, applied);
+                if (applied) dirty = false;
+            } catch (error) {
+                connected = false;
+                pendingCount = null;
+                countLiveRequested = false;
+                showError(error.message);
+                $('#testmode-status').text('Test status is unknown.');
+            }
+        }).fail(function (xhr, reason) {
+            connected = false;
+            pendingCount = null;
+            countLiveRequested = false;
+            const message = xhr.responseJSON && xhr.responseJSON.error;
+            showError(message || (xhr.status === 404 ? 'Test Mode is unavailable. Update the controller firmware and web files together.' :
+                'Could not reach Test Mode (' + (reason === 'timeout' ? 'request timed out' : 'request failed') + '). Use Stop Test & Resume to retry stopping.'));
+            $('#testmode-status').text('Test status is unknown. The controller may still be running the last test.');
+            if (status && status.active) {
+                $('#testmode-banner-detail').text('Connection lost. The last confirmed test was active.');
+            }
+        }).always(function () {
+            busy = false;
+            commandBusy = false;
+            countInFlight = '';
+            updateFields();
+            if (stopQueued) {
+                stopQueued = false;
+                request('POST', {active: false});
+            } else if (pendingCount) {
+                const next = pendingCount;
+                pendingCount = null;
+                if (connected && countLiveRequested && !stopping && countKey(next) !== confirmedCount) request('POST', next);
+            }
+        });
+    }
+
+    function refresh() {
+        request('GET');
+    }
+
+    function stop() {
+        stopping = true;
+        countLiveRequested = false;
+        pendingCount = null;
+        if (busy) {
+            stopQueued = true;
+            $('#testmode-status').text('Stop requested. Waiting for the current request to finish…');
+            return;
+        }
+        request('POST', {active: false});
+    }
+
+    function countCommand() {
+        return {
+            active: true, pattern: 'count', output: Number($('#testmode-output').val()),
+            pixel: Number($('#testmode-count-position').val()),
+            brightness: Number($('#testmode-brightness').val()), interval: 250,
+            segment: Number($('#testmode-count-size').val())
+        };
+    }
+
+    function countKey(command) {
+        return [command.output, command.pixel, command.segment, command.brightness].join(':');
+    }
+
+    function moveCount() {
+        if (!connected || !countLiveRequested || stopping || !selectedOutput() ||
+            $('#testmode-pattern').val() !== 'count') return;
+        if (!$('#testmode-form')[0].checkValidity()) {
+            pendingCount = null;
+            return;
+        }
+        // Keep only the newest slider position while a command or poll is pending.
+        pendingCount = countCommand();
+        if (countKey(pendingCount) === countInFlight || (!busy && countKey(pendingCount) === confirmedCount)) {
+            pendingCount = null;
+            return;
+        }
+        if (!busy) {
+            const next = pendingCount;
+            pendingCount = null;
+            request('POST', next);
+        }
+    }
+
+    function initialize() {
+        $('#testmode-form').on('input change', 'input, select', function () {
+            dirty = true;
+            draftRevision++;
+            if (this.id === 'testmode-pattern' || this.id === 'testmode-output') {
+                countLiveRequested = false;
+                pendingCount = null;
+            }
+            if (this.id === 'testmode-pattern' && ['pixel', 'count'].includes(this.value) && !selectedOutput()) {
+                const first = configuredOutputs()[0];
+                if (first) $('#testmode-output').val(first.id);
+            }
+            updateFields();
+            if (this.id === 'testmode-count-position' || this.id === 'testmode-count-size') moveCount();
+        });
+        $('#testmode-form').on('submit', function (event) {
+            event.preventDefault();
+            if (busy || !connected) return;
+            if (!this.reportValidity()) return;
+            const pattern = $('#testmode-pattern').val();
+            const output = Number($('#testmode-output').val());
+            if (['pixel', 'count'].includes(pattern) && !selectedOutput()) {
+                showError('Choose one output for this LED test.');
+                $('#testmode-output').focus();
+                return;
+            }
+            stopping = false;
+            pendingCount = null;
+            countLiveRequested = pattern === 'count';
+            request('POST', pattern === 'count' ? countCommand() : {
+                active: true, pattern: pattern, output: output,
+                pixel: pattern === 'pixel' ? Number($('#testmode-pixel').val()) : 1,
+                brightness: Number($('#testmode-brightness').val()),
+                interval: ['pixel', 'chase', 'rgb'].includes(pattern) ? Number($('#testmode-interval').val()) : 250,
+                segment: pattern === 'chase' ? Number($('#testmode-segment').val()) : 5
+            });
+        });
+        $('.testmode-stop').on('click', stop);
+        refresh();
+        setInterval(function () {
+            const period = status && status.active || $('#testmode').is(':visible') ? 1000 : 5000;
+            if (!document.hidden && Date.now() - lastPoll >= period) refresh();
+        }, 1000);
+        document.addEventListener('visibilitychange', function () {
+            if (!document.hidden) refresh();
+        });
+    }
+
+    return {initialize: initialize, refresh: refresh};
+})();

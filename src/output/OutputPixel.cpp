@@ -23,12 +23,13 @@
 
 //----------------------------------------------------------------------------
 c_OutputPixel::c_OutputPixel (OM_OutputPortDefinition_t & OutputPortDefinition,
-                              c_OutputMgr::e_OutputProtocolType outputType) :
+                              c_OutputMgr::e_OutputProtocolType outputType,
+                              const String defaultColorOrder) :
     c_OutputCommon (OutputPortDefinition, outputType)
 {
     // DEBUG_START;
 
-    SafeStrncpy(color_order, String(F("rgb")).c_str(), sizeof(color_order));
+    SafeStrncpy(color_order, defaultColorOrder.c_str(), sizeof(color_order));
     updateGammaTable ();
     updateColorOrderOffsets ();
 
@@ -188,7 +189,7 @@ bool c_OutputPixel::SetConfig (ArduinoJson::JsonObject& jsonConfig)
     // setFromJSON (PixelGroups,             jsonConfig, CN_groups);
     // handle config sources that do not keep this aligned
     PixelGroupSize = (2 > PixelGroupSize) ? 1 : PixelGroupSize;
-    
+
     PixelGroups = pixel_count / PixelGroupSize;
     setFromJSON (zig_size,                jsonConfig, CN_zig_size);
     setFromJSON (gamma,                   jsonConfig, CN_gamma);
@@ -259,24 +260,30 @@ void c_OutputPixel::updateColorOrderOffsets ()
     // DEBUG_V (String (" color_order: ") + color_order);
     // DEBUG_V (String ("_color_order: ") + _color_order);
 
-         if (String (F ("rgb"))  == _color_order) { ColorOffsets.offset.r = 0; ColorOffsets.offset.g = 1; ColorOffsets.offset.b = 2; ColorOffsets.offset.w = 3; NumIntensityBytesPerPixel = 3; }
-    else if (String (F ("rbg"))  == _color_order) { ColorOffsets.offset.r = 0; ColorOffsets.offset.g = 2; ColorOffsets.offset.b = 1; ColorOffsets.offset.w = 3; NumIntensityBytesPerPixel = 3; }
-    else if (String (F ("gbr"))  == _color_order) { ColorOffsets.offset.r = 2; ColorOffsets.offset.g = 0; ColorOffsets.offset.b = 1; ColorOffsets.offset.w = 3; NumIntensityBytesPerPixel = 3; }
-    else if (String (F ("grb"))  == _color_order) { ColorOffsets.offset.r = 1; ColorOffsets.offset.g = 0; ColorOffsets.offset.b = 2; ColorOffsets.offset.w = 3; NumIntensityBytesPerPixel = 3; }
-    else if (String (F ("brg"))  == _color_order) { ColorOffsets.offset.r = 1; ColorOffsets.offset.g = 2; ColorOffsets.offset.b = 0; ColorOffsets.offset.w = 3; NumIntensityBytesPerPixel = 3; }
-    else if (String (F ("bgr"))  == _color_order) { ColorOffsets.offset.r = 2; ColorOffsets.offset.g = 1; ColorOffsets.offset.b = 0; ColorOffsets.offset.w = 3; NumIntensityBytesPerPixel = 3; }
-    else if (String (F ("wrgb")) == _color_order) { ColorOffsets.offset.r = 1; ColorOffsets.offset.g = 2; ColorOffsets.offset.b = 3; ColorOffsets.offset.w = 0; NumIntensityBytesPerPixel = 4; }
-    else if (String (F ("wrbg")) == _color_order) { ColorOffsets.offset.r = 1; ColorOffsets.offset.g = 3; ColorOffsets.offset.b = 2; ColorOffsets.offset.w = 0; NumIntensityBytesPerPixel = 4; }
-    else if (String (F ("wgbr")) == _color_order) { ColorOffsets.offset.r = 3; ColorOffsets.offset.g = 1; ColorOffsets.offset.b = 2; ColorOffsets.offset.w = 0; NumIntensityBytesPerPixel = 4; }
-    else if (String (F ("wgrb")) == _color_order) { ColorOffsets.offset.r = 2; ColorOffsets.offset.g = 1; ColorOffsets.offset.b = 3; ColorOffsets.offset.w = 0; NumIntensityBytesPerPixel = 4; }
-    else if (String (F ("wbrg")) == _color_order) { ColorOffsets.offset.r = 2; ColorOffsets.offset.g = 3; ColorOffsets.offset.b = 1; ColorOffsets.offset.w = 0; NumIntensityBytesPerPixel = 4; }
-    else if (String (F ("wbgr")) == _color_order) { ColorOffsets.offset.r = 3; ColorOffsets.offset.g = 2; ColorOffsets.offset.b = 1; ColorOffsets.offset.w = 0; NumIntensityBytesPerPixel = 4; }
-    else if (String (F ("rgbw")) == _color_order) { ColorOffsets.offset.r = 0; ColorOffsets.offset.g = 1; ColorOffsets.offset.b = 2; ColorOffsets.offset.w = 3; NumIntensityBytesPerPixel = 4; }
-    else if (String (F ("rbgw")) == _color_order) { ColorOffsets.offset.r = 0; ColorOffsets.offset.g = 2; ColorOffsets.offset.b = 1; ColorOffsets.offset.w = 3; NumIntensityBytesPerPixel = 4; }
-    else if (String (F ("gbrw")) == _color_order) { ColorOffsets.offset.r = 2; ColorOffsets.offset.g = 0; ColorOffsets.offset.b = 1; ColorOffsets.offset.w = 3; NumIntensityBytesPerPixel = 4; }
-    else if (String (F ("grbw")) == _color_order) { ColorOffsets.offset.r = 1; ColorOffsets.offset.g = 0; ColorOffsets.offset.b = 2; ColorOffsets.offset.w = 3; NumIntensityBytesPerPixel = 4; }
-    else if (String (F ("brgw")) == _color_order) { ColorOffsets.offset.r = 1; ColorOffsets.offset.g = 2; ColorOffsets.offset.b = 0; ColorOffsets.offset.w = 3; NumIntensityBytesPerPixel = 4; }
-    else if (String (F ("bgrw")) == _color_order) { ColorOffsets.offset.r = 2; ColorOffsets.offset.g = 1; ColorOffsets.offset.b = 0; ColorOffsets.offset.w = 3; NumIntensityBytesPerPixel = 4; }
+         if (String (F ("rgb"))   == _color_order) { ColorOffsets.offset.r = 0; ColorOffsets.offset.g = 1; ColorOffsets.offset.b = 2; ColorOffsets.offset.w1 = 3; ColorOffsets.offset.w2 = 4; NumIntensityBytesPerPixel = 3; }
+    else if (String (F ("rbg"))   == _color_order) { ColorOffsets.offset.r = 0; ColorOffsets.offset.g = 2; ColorOffsets.offset.b = 1; ColorOffsets.offset.w1 = 3; ColorOffsets.offset.w2 = 4; NumIntensityBytesPerPixel = 3; }
+    else if (String (F ("gbr"))   == _color_order) { ColorOffsets.offset.r = 2; ColorOffsets.offset.g = 0; ColorOffsets.offset.b = 1; ColorOffsets.offset.w1 = 3; ColorOffsets.offset.w2 = 4; NumIntensityBytesPerPixel = 3; }
+    else if (String (F ("grb"))   == _color_order) { ColorOffsets.offset.r = 1; ColorOffsets.offset.g = 0; ColorOffsets.offset.b = 2; ColorOffsets.offset.w1 = 3; ColorOffsets.offset.w2 = 4; NumIntensityBytesPerPixel = 3; }
+    else if (String (F ("brg"))   == _color_order) { ColorOffsets.offset.r = 1; ColorOffsets.offset.g = 2; ColorOffsets.offset.b = 0; ColorOffsets.offset.w1 = 3; ColorOffsets.offset.w2 = 4; NumIntensityBytesPerPixel = 3; }
+    else if (String (F ("bgr"))   == _color_order) { ColorOffsets.offset.r = 2; ColorOffsets.offset.g = 1; ColorOffsets.offset.b = 0; ColorOffsets.offset.w1 = 3; ColorOffsets.offset.w2 = 4; NumIntensityBytesPerPixel = 3; }
+    else if (String (F ("wrgb"))  == _color_order) { ColorOffsets.offset.r = 1; ColorOffsets.offset.g = 2; ColorOffsets.offset.b = 3; ColorOffsets.offset.w1 = 0; ColorOffsets.offset.w2 = 4; NumIntensityBytesPerPixel = 4; }
+    else if (String (F ("wrbg"))  == _color_order) { ColorOffsets.offset.r = 1; ColorOffsets.offset.g = 3; ColorOffsets.offset.b = 2; ColorOffsets.offset.w1 = 0; ColorOffsets.offset.w2 = 4; NumIntensityBytesPerPixel = 4; }
+    else if (String (F ("wgbr"))  == _color_order) { ColorOffsets.offset.r = 3; ColorOffsets.offset.g = 1; ColorOffsets.offset.b = 2; ColorOffsets.offset.w1 = 0; ColorOffsets.offset.w2 = 4; NumIntensityBytesPerPixel = 4; }
+    else if (String (F ("wgrb"))  == _color_order) { ColorOffsets.offset.r = 2; ColorOffsets.offset.g = 1; ColorOffsets.offset.b = 3; ColorOffsets.offset.w1 = 0; ColorOffsets.offset.w2 = 4; NumIntensityBytesPerPixel = 4; }
+    else if (String (F ("wbrg"))  == _color_order) { ColorOffsets.offset.r = 2; ColorOffsets.offset.g = 3; ColorOffsets.offset.b = 1; ColorOffsets.offset.w1 = 0; ColorOffsets.offset.w2 = 4; NumIntensityBytesPerPixel = 4; }
+    else if (String (F ("wbgr"))  == _color_order) { ColorOffsets.offset.r = 3; ColorOffsets.offset.g = 2; ColorOffsets.offset.b = 1; ColorOffsets.offset.w1 = 0; ColorOffsets.offset.w2 = 4; NumIntensityBytesPerPixel = 4; }
+    else if (String (F ("rgbw"))  == _color_order) { ColorOffsets.offset.r = 0; ColorOffsets.offset.g = 1; ColorOffsets.offset.b = 2; ColorOffsets.offset.w1 = 3; ColorOffsets.offset.w2 = 4; NumIntensityBytesPerPixel = 4; }
+    else if (String (F ("rbgw"))  == _color_order) { ColorOffsets.offset.r = 0; ColorOffsets.offset.g = 2; ColorOffsets.offset.b = 1; ColorOffsets.offset.w1 = 3; ColorOffsets.offset.w2 = 4; NumIntensityBytesPerPixel = 4; }
+    else if (String (F ("gbrw"))  == _color_order) { ColorOffsets.offset.r = 2; ColorOffsets.offset.g = 0; ColorOffsets.offset.b = 1; ColorOffsets.offset.w1 = 3; ColorOffsets.offset.w2 = 4; NumIntensityBytesPerPixel = 4; }
+    else if (String (F ("grbw"))  == _color_order) { ColorOffsets.offset.r = 1; ColorOffsets.offset.g = 0; ColorOffsets.offset.b = 2; ColorOffsets.offset.w1 = 3; ColorOffsets.offset.w2 = 4; NumIntensityBytesPerPixel = 4; }
+    else if (String (F ("brgw"))  == _color_order) { ColorOffsets.offset.r = 1; ColorOffsets.offset.g = 2; ColorOffsets.offset.b = 0; ColorOffsets.offset.w1 = 3; ColorOffsets.offset.w2 = 4; NumIntensityBytesPerPixel = 4; }
+    else if (String (F ("bgrw"))  == _color_order) { ColorOffsets.offset.r = 2; ColorOffsets.offset.g = 1; ColorOffsets.offset.b = 0; ColorOffsets.offset.w1 = 3; ColorOffsets.offset.w2 = 4; NumIntensityBytesPerPixel = 4; }
+    else if (String (F ("rgbcc")) == _color_order) { ColorOffsets.offset.r = 0; ColorOffsets.offset.g = 1; ColorOffsets.offset.b = 2; ColorOffsets.offset.w1 = 3; ColorOffsets.offset.w2 = 4; NumIntensityBytesPerPixel = 5; }
+    else if (String (F ("rbgcc")) == _color_order) { ColorOffsets.offset.r = 0; ColorOffsets.offset.g = 2; ColorOffsets.offset.b = 1; ColorOffsets.offset.w1 = 3; ColorOffsets.offset.w2 = 4; NumIntensityBytesPerPixel = 5; }
+    else if (String (F ("gbrcc")) == _color_order) { ColorOffsets.offset.r = 2; ColorOffsets.offset.g = 0; ColorOffsets.offset.b = 1; ColorOffsets.offset.w1 = 3; ColorOffsets.offset.w2 = 4; NumIntensityBytesPerPixel = 5; }
+    else if (String (F ("grbcc")) == _color_order) { ColorOffsets.offset.r = 1; ColorOffsets.offset.g = 0; ColorOffsets.offset.b = 2; ColorOffsets.offset.w1 = 3; ColorOffsets.offset.w2 = 4; NumIntensityBytesPerPixel = 5; }
+    else if (String (F ("brgcc")) == _color_order) { ColorOffsets.offset.r = 1; ColorOffsets.offset.g = 2; ColorOffsets.offset.b = 0; ColorOffsets.offset.w1 = 3; ColorOffsets.offset.w2 = 4; NumIntensityBytesPerPixel = 5; }
+    else if (String (F ("bgrcc")) == _color_order) { ColorOffsets.offset.r = 2; ColorOffsets.offset.g = 1; ColorOffsets.offset.b = 0; ColorOffsets.offset.w1 = 3; ColorOffsets.offset.w2 = 4; NumIntensityBytesPerPixel = 5; }
     else
     {
         // DEBUG_V(String(F("Error: Unsupported Color Order: '")) + _color_order + F("'. Using RGB"));
@@ -284,7 +291,8 @@ void c_OutputPixel::updateColorOrderOffsets ()
         ColorOffsets.offset.r = 0;
         ColorOffsets.offset.g = 1;
         ColorOffsets.offset.b = 2;
-        ColorOffsets.offset.w = 3;
+        ColorOffsets.offset.w1 = 3;
+        ColorOffsets.offset.w2 = 4;
         NumIntensityBytesPerPixel = 3;
     } // default
 
@@ -584,7 +592,7 @@ uint32_t IRAM_ATTR c_OutputPixel::ISR_PixelAppendNulls()
     do // once
     {
         INC_PIXEL_DEBUG_COUNTER(PixelAppendNullsCounter);
-        
+
         // pixel prepend goes here
         if (PixelPrependDataCurrentIndex < PixelPrependDataSize)
         {
@@ -784,7 +792,7 @@ void c_OutputPixel::WriteChannelData(uint32_t StartChannelId, uint32_t ChannelCo
         {
             CurrentIntensityData = ~CurrentIntensityData;
         }
-    
+
         // DEBUG_V(String("              CurrentIntensityData: ") + String(CurrentIntensityData));
         uint32_t CalculatedChannelId = CalculateIntensityOffset(currentChannelId);
         uint8_t *pBuffer = &pOutputBuffer[CalculatedChannelId];
@@ -848,3 +856,26 @@ void c_OutputPixel::ReadChannelData(uint32_t StartChannelId, uint32_t ChannelCou
     // DEBUG_END;
 
 } // ReadChannelData
+
+uint32_t c_OutputPixel::GetTestPixelCount()
+{
+    return min(pixel_count, OutputBufferSize / NumIntensityBytesPerPixel);
+}
+
+void c_OutputPixel::WriteTestPixel(uint32_t pixel, uint8_t red, uint8_t green, uint8_t blue)
+{
+    if (!pOutputBuffer || pixel >= GetTestPixelCount()) { return; }
+    uint8_t colors[5] = {red, green, blue, 0, 0};
+    if (NumIntensityBytesPerPixel == 4 && red == green && green == blue)
+    {
+        colors[3] = red;
+        colors[0] = colors[1] = colors[2] = 0;
+    }
+    uint8_t* target = pOutputBuffer + pixel * NumIntensityBytesPerPixel;
+    for (uint32_t color = 0; color < NumIntensityBytesPerPixel; ++color)
+    {
+        const uint8_t value = colors[color];
+        target[ColorOffsets.Array[color]] = uint8_t((uint32_t(gamma_table[value]) * AdjustedBrightness) >> 8);
+        if (InvertData) { target[ColorOffsets.Array[color]] ^= 0xff; }
+    }
+}

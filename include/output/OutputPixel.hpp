@@ -27,7 +27,6 @@
 class c_OutputPixel : public c_OutputCommon
 {
 protected:
-
     void SetFramePrependInformation (const uint8_t* data, uint32_t len);
     void SetFrameAppendInformation  (const uint8_t* data, uint32_t len);
     void SetPixelPrependInformation (const uint8_t* data, uint32_t len);
@@ -129,9 +128,10 @@ private:
             uint8_t r;
             uint8_t g;
             uint8_t b;
-            uint8_t w;
+            uint8_t w1;
+            uint8_t w2;
         } offset;
-        uint8_t Array[4];
+        uint8_t Array[5];
     } ColorOffsets_t;
     ColorOffsets_t  ColorOffsets;
 
@@ -155,7 +155,8 @@ private:
 
 public:
     c_OutputPixel (OM_OutputPortDefinition_t & OutputPortDefinition,
-                   c_OutputMgr::e_OutputProtocolType outputType);
+                   c_OutputMgr::e_OutputProtocolType outputType,
+                   const String defaultColorOrder = "rgb");
     virtual ~c_OutputPixel ();
 
     // functions to be provided by the derived class
@@ -171,8 +172,10 @@ public:
     inline   void         SetIntensityBitTimeInUS (float value) { IntensityBitTimeInUs = value; }
              void         SetIntensityDataWidth(uint32_t value);
              void         ISR_StartNewFrame();
-    inline   bool         ISR_MoreDataToSend () {return (&c_OutputPixel::ISR_FrameDone != FrameStateFuncPtr);}
+             inline   bool         ISR_MoreDataToSend () {return (&c_OutputPixel::ISR_FrameDone != FrameStateFuncPtr);}
              bool         ISR_GetNextIntensityToSend (uint32_t &DataToSend);
              void         SetPixelCount(uint32_t value) {pixel_count = value;}
+    uint32_t GetTestPixelCount() override;
+    void WriteTestPixel(uint32_t pixel, uint8_t red, uint8_t green, uint8_t blue) override;
     inline   uint32_t     GetPixelCount() {return pixel_count;}
 }; // c_OutputPixel

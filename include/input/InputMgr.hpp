@@ -43,12 +43,13 @@ public:
         InputChannelId_End,
         InputChannelId_Start = InputPrimaryChannelId,
         InputChannelId_ALL = InputChannelId_End,
-        EffectsChannel = InputSecondaryChannelId
     };
 
     c_InputMgr ();
     virtual ~c_InputMgr ();
 
+    bool IsFileExtractionPaused() const { return FileExtractionPaused; }
+    void SetFileExtractionPaused(bool paused);
     void Begin                (uint32_t BufferSize);
     void LoadConfig           ();
     void ScheduleLoadConfig   () {ConfigLoadNeeded = now();}
@@ -63,7 +64,8 @@ public:
     void DeleteConfig         () { FileMgr.DeleteFlashFile (ConfigFileName); }
     bool GetNetworkState      () { return IsConnected; }
     void GetDriverName        (String & Name) { Name = "InputMgr"; }
-    void RestartBlankTimer    (e_InputChannelIds Selector) { BlankEndTime[int(Selector)].StartTimer(config.BlankDelay * 1000, false); }
+    void RestartBlankTimer    (e_InputChannelIds Selector) { InputDataTimer.StartTimer(5000, false); BlankEndTime[int(Selector)].StartTimer(config.BlankDelay * 1000, false); }
+    bool InputDataIsArriving  () { return !InputDataTimer.IsExpired(); }
     bool BlankTimerHasExpired (e_InputChannelIds Selector) { return (BlankEndTime[int(Selector)].IsExpired()); }
     void ProcessButtonActions (c_ExternalInput::InputValue_t value);
     bool RemotePlayEnabled    (void);
@@ -72,10 +74,7 @@ public:
     enum e_InputType
     {
         InputType_E1_31 = 0,
-        InputType_Effects,
-        InputType_MQTT,
-        InputType_Alexa,
-        InputType_DDP,
+        InputType_DDP = 4,
 #ifdef SUPPORT_FPP
         InputType_FPP,
 #endif // def SUPPORT_FPP
@@ -105,14 +104,14 @@ private:
     uint32_t        InputDataBufferSize = 0;
     bool            HasBeenInitialized  = false;
     c_ExternalInput ExternalInput;
-    bool            EffectEngineIsConfiguredToRun[InputChannelId_End];
     bool            IsConnected         = false;
     bool            configInProgress    = false;
     time_t          ConfigLoadNeeded    = NO_CONFIG_NEEDED;
+    bool            FileExtractionPaused = false;
     bool            PauseProcessing     = false;
 
     // configuration parameter names for the channel manager within the config file
-#   define IM_EffectsControlButtonName F ("ecb")
+#   define IM_FileControlButtonName F ("ecb")
 
     bool ProcessJsonConfig           (JsonObject & jsonConfig);
     void CreateJsonConfig            (JsonObject & jsonConfig);
@@ -124,6 +123,7 @@ private:
     String InputRebootReason;
     bool   RebootNeeded = false;
 
+    FastTimer InputDataTimer;
     FastTimer BlankEndTime[InputChannelId_End];
 
 #   define    FPP_TICKER_PERIOD_MS 25

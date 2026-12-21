@@ -27,11 +27,19 @@
 #elif defined(ARDUINO_ARCH_ESP32)
 #   include <AsyncTCP.h>
 #   include <AsyncUDP.h>
+#ifndef WIFI_NOT_SUPPORTED
 #   include <WiFi.h>
+#endif // ndef WIFI_NOT_SUPPORTED
 #   include "esp_heap_caps.h"
 #else
 #	error "Unsupported CPU type"
 #endif
+
+// Most targets have a WiFi radio. Boards that do not (e.g. the ESP32-P4, which
+// has no native radio) define WIFI_NOT_SUPPORTED and build Ethernet-only.
+#ifndef WIFI_NOT_SUPPORTED
+#   define SUPPORT_WIFI
+#endif // ndef WIFI_NOT_SUPPORTED
 
 #ifdef BOARD_HAS_PSRAM
 #   error "PSRAM is not supported by ESPixelStick"

@@ -24,6 +24,8 @@
 
 class c_InputFPPRemote : public c_InputCommon
 {
+    friend class c_InputMgr; // Extraction closes playback before replacing SD files.
+
   public:
 
       c_InputFPPRemote (c_InputMgr::e_InputChannelIds NewInputChannelId,
@@ -50,6 +52,7 @@ class c_InputFPPRemote : public c_InputCommon
       void FppSyncRemoteFilePlay  (String & FileName, uint32_t ElapsedTimeMS);
       void GetFppRemotePlayStatus (JsonObject& jsonStatus);
       bool IsIdle();
+      bool HasFileName(); ///< the player exists and has been given a sequence to play
       bool AllowedToPlayRemoteFile();
       bool IsPlayingFile (const String & FileName); ///< the player has this sequence open
 

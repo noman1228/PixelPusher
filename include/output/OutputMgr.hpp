@@ -25,6 +25,8 @@
 #include "ESPixelStick.h"
 #include "OutputMgrPortDefs.hpp"
 #include "memdebug.h"
+#include "TestModePatterns.hpp"
+#include <atomic>
 #include "FileMgr.hpp"
 #include <TimeLib.h>
 
@@ -56,6 +58,9 @@ public:
     c_OutputMgr ();
     virtual ~c_OutputMgr ();
 
+    bool SetTestMode(const JsonObject& request, String& error);
+    void GetTestModeStatus(JsonObject& status);
+    bool IsTestModeActive() const { return TestModeActive.load(); }
     void      Begin             ();                        ///< set up the operating environment based on the current config (or defaults)
     void      Poll              ();                        ///< Call from loop(),  renders output data
     void      ScheduleLoadConfig () {ConfigLoadNeeded = now();}
@@ -154,6 +159,10 @@ public:
         OutputProtocol_FireGod = 16,
         #endif // def SUPPORT_OutputProtocol_FireGod
 
+        #ifdef SUPPORT_OutputProtocol_WS2805
+        OutputProtocol_WS2805 = 17,
+        #endif
+
         // Add new types here
 
         // Must be last
@@ -183,6 +192,21 @@ private:
     bool FindJsonChannelConfig (JsonDocument& jsonConfig, OM_PortId_t PortId, JsonObject& ChanConfig);
     bool SetPortDefnitionDefaults(uint32_t PortIndex, e_OutputProtocolType TargetProtocolType);
 
+    struct TestModeSettings
+    {
+        bool active = false;
+        TestModePatterns::Pattern pattern = TestModePatterns::Pattern::Red;
+        int32_t output = -1;
+        uint32_t pixel = 1;
+        uint8_t brightness = 64;
+        uint32_t interval = 250;
+        uint32_t segment = 5;
+    } TestMode;
+    std::atomic<bool> TestModeActive {false};
+    uint32_t TestStartedAt = 0;
+    uint32_t LastTestStep = uint32_t(-1);
+    void StopTestMode(bool restoreOutputs = true);
+    void RenderTestMode();
     String ConfigFileName;
 
     uint8_t    *pOutputBuffer = nullptr;

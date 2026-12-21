@@ -162,8 +162,12 @@ void c_OutputRmt::Begin (OutputRmtConfig_t config, c_OutputCommon * _pParent )
             {
                 .invert_out = false,    /*!< Whether to invert the RMT channel signal before output to GPIO pad */
                 .with_dma = false,      /*!< If set, the driver will allocate an RMT channel with DMA capability */
+#ifdef CONFIG_IDF_TARGET_ESP32P4
+                .allow_pd = false,
+#else
                 .io_loop_back = false,  /*!< The signal output from the GPIO will be fed to the input path as well */
                 .io_od_mode = false,    /*!< Configure the GPIO as open-drain mode */
+#endif // def CONFIG_IDF_TARGET_ESP32P4
                 .init_level = LOW,      /*!< Set the initial level of the RMT channel signal */
             }
         };

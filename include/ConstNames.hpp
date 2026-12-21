@@ -268,6 +268,7 @@ extern const CN_PROGMEM char CN_weus [];
 extern const CN_PROGMEM char CN_wifi [];
 extern const CN_PROGMEM char CN_WiFiDrv [];
 extern const CN_PROGMEM char CN_WS2801 [];
+extern const CN_PROGMEM char CN_WS2805 [];
 extern const CN_PROGMEM char CN_WS2811 [];
 extern const CN_PROGMEM char CN_XP [];
 extern const CN_PROGMEM char CN_zig_size [];

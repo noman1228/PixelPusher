@@ -55,6 +55,9 @@ public:
     virtual void         BaseGetStatus (ArduinoJson::JsonObject & jsonStatus);
             void         SetOutputBufferAddress (uint8_t* pNewOutputBuffer) { pOutputBuffer = pNewOutputBuffer; }
     virtual void         SetOutputBufferSize (uint32_t NewOutputBufferSize)  { OutputBufferSize = NewOutputBufferSize; };
+    virtual uint32_t GetTestPixelCount() { return 0; }
+    virtual void WriteTestPixel(uint32_t, uint8_t, uint8_t, uint8_t) {}
+    virtual void SetTestModePaused(bool, bool = true) {}
     virtual uint32_t     GetNumOutputBufferBytesNeeded () = 0;
     virtual uint32_t     GetNumOutputBufferChannelsServiced () = 0;
     virtual void         PauseOutput (bool NewState) {Paused = NewState;}

@@ -22,6 +22,9 @@
 #ifdef SUPPORT_ETHERNET
 
 #include <ETH.h>
+#ifndef SUPPORT_WIFI
+#include <Network.h>
+#endif // ndef SUPPORT_WIFI
 #include "network/NetworkMgr.hpp"
 #include "network/EthernetDriver.hpp"
 
@@ -94,7 +97,11 @@ void c_EthernetDriver::Begin ()
     fsm_Eth_state_Boot_imp.Init();
 
     // Setup Ethernet Handlers
+#ifdef SUPPORT_WIFI
     WiFi.onEvent ([this](WiFiEvent_t event, arduino_event_info_t info) {this->onEventHandler (event, info); });
+#else
+    Network.onEvent ([this](WiFiEvent_t event, arduino_event_info_t info) {this->onEventHandler (event, info); });
+#endif // def SUPPORT_WIFI
 
     // set up the poll interval
     NextPollTimer.StartTimer(PollInterval, false);

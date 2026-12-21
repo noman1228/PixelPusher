@@ -47,12 +47,17 @@ void testUnzipSourceContract()
     const std::string source = readSrcProjectFile("src/UnzipFiles.cpp");
     TEST_ASSERT_TRUE(srcFileContainsAll(header,
         {"class UnzipFiles", "void Run", "OpenZipFile", "CloseZipFile",
-         "ReadZipFile", "SeekZipFile", "ProcessZipFile",
+         "CloseArchive", "ReadZipFile", "SeekZipFile", "ProcessZipFile",
          "ProcessCurrentFileInZip", "DosDateToTmuDate"}));
     TEST_ASSERT_TRUE(srcFileContainsAll(source,
         {"UnzipFiles::UnzipFiles", "UnzipFiles::~UnzipFiles",
-         "UnzipFiles::Run", "UnzipFiles::ProcessZipFile",
-         "UnzipFiles::ProcessCurrentFileInZip",
+         "UnzipFiles::LockStatus", "UnzipFiles::UnlockStatus",
+         "UnzipFiles::Run", "UnzipFiles::DiscoverArchives", "UnzipFiles::Poll",
+         "UnzipFiles::ProcessZipFile", "UnzipFiles::ProcessCurrentFileInZip",
+         "UnzipFiles::CloseArchive", "UnzipFiles::UpdateTerminalState",
+         "UnzipFiles::FinishArchive", "UnzipFiles::Fail",
+         "UnzipFiles::FileInUse", "UnzipFiles::IsFileInUse",
+         "UnzipFiles::TryBeginUpload", "UnzipFiles::GetStatus",
          "UnzipFiles::OpenZipFile", "UnzipFiles::CloseZipFile",
          "UnzipFiles::ReadZipFile", "UnzipFiles::SeekZipFile",
          "UnzipFiles::DosDateToTmuDate"}));
@@ -72,12 +77,12 @@ int main()
 void test_UnzipFiles_CompleteFunctionContract()
 {
     const std::string source = readSrcProjectFile("src/UnzipFiles.cpp");
-    TEST_ASSERT_TRUE(srcFileContainsAll(source, {"UnzipFiles::CloseZipFile", "UnzipFiles::DosDateToTmuDate", "UnzipFiles::OpenZipFile", "UnzipFiles::ProcessCurrentFileInZip", "UnzipFiles::ProcessZipFile", "UnzipFiles::ReadZipFile", "UnzipFiles::Run", "UnzipFiles::SeekZipFile", "UnzipFiles::UnzipFiles", "UnzipFiles::~UnzipFiles"}));
+    TEST_ASSERT_TRUE(srcFileContainsAll(source, {"UnzipFiles::CloseZipFile", "UnzipFiles::CloseArchive", "UnzipFiles::DiscoverArchives", "UnzipFiles::DosDateToTmuDate", "UnzipFiles::Fail", "UnzipFiles::FileInUse", "UnzipFiles::FinishArchive", "UnzipFiles::GetStatus", "UnzipFiles::IsFileInUse", "UnzipFiles::LockStatus", "UnzipFiles::OpenZipFile", "UnzipFiles::Poll", "UnzipFiles::ProcessCurrentFileInZip", "UnzipFiles::ProcessZipFile", "UnzipFiles::ReadZipFile", "UnzipFiles::Run", "UnzipFiles::SeekZipFile", "UnzipFiles::TryBeginUpload", "UnzipFiles::UnlockStatus", "UnzipFiles::UnzipFiles", "UnzipFiles::UpdateTerminalState", "UnzipFiles::~UnzipFiles"}));
 }
 
 void test_UnzipFiles_EveryOperationContract()
 {
     const std::string source = readSrcProjectFile("src/UnzipFiles.cpp");
-    TEST_ASSERT_TRUE(srcFileContainsAll(source, {"UnzipFiles::CloseZipFile", "UnzipFiles::DosDateToTmuDate", "UnzipFiles::OpenZipFile", "UnzipFiles::ProcessCurrentFileInZip", "UnzipFiles::ProcessZipFile", "UnzipFiles::ReadZipFile", "UnzipFiles::Run", "UnzipFiles::SeekZipFile", "UnzipFiles::UnzipFiles", "UnzipFiles::~UnzipFiles"}));
-    TEST_ASSERT_TRUE(srcFileContainsAll(source, {"CalendarYrToTm(", "CloseSdFile(", "CloseZipFile(", "Copyright(", "DATE(", "DEBUG_FILE_HANDLE(", "DEBUG_V(", "DeleteSdFile(", "DosDateToTmuDate(", "F(", "FeedWDT(", "FindFirstZipFile(", "GetSdFileSize(", "GetSdInfo(", "OpenSdFile(", "OpenZipFile(", "ProcessCurrentFileInZip(", "ProcessZipFile(", "ReadSdFile(", "ReadZipFile(", "RenameSdFile(", "SeekMode(", "SeekSdFile(", "SeekZipFile(", "String(", "TIME(", "UnzipFiles(", "WriteSdFile(", "_CloseZipFile(", "_OpenZipFile(", "_ReadZipFile(", "_SeekZipFile(", "c_str(", "closeCurrentFile(", "closeZIP(", "equals(", "float(", "flush(", "free(", "getFileInfo(", "getGlobalComment(", "getMaxAllocHeap(", "gotoFirstFile(", "gotoNextFile(", "indexOf(", "int32_t(", "isEmpty(", "logcon(", "makeTime(", "malloc(", "openCurrentFile(", "openZIP(", "println(", "readCurrentFile(", "replace(", "setTime(", "tmYearToCalendar(", "uint16_t(", "uint32_t("}));
+    TEST_ASSERT_TRUE(srcFileContainsAll(source, {"UnzipFiles::CloseZipFile", "UnzipFiles::CloseArchive", "UnzipFiles::DiscoverArchives", "UnzipFiles::DosDateToTmuDate", "UnzipFiles::Fail", "UnzipFiles::FileInUse", "UnzipFiles::FinishArchive", "UnzipFiles::GetStatus", "UnzipFiles::IsFileInUse", "UnzipFiles::LockStatus", "UnzipFiles::OpenZipFile", "UnzipFiles::Poll", "UnzipFiles::ProcessCurrentFileInZip", "UnzipFiles::ProcessZipFile", "UnzipFiles::ReadZipFile", "UnzipFiles::Run", "UnzipFiles::SeekZipFile", "UnzipFiles::TryBeginUpload", "UnzipFiles::UnlockStatus", "UnzipFiles::UnzipFiles", "UnzipFiles::UpdateTerminalState", "UnzipFiles::~UnzipFiles"}));
+    TEST_ASSERT_TRUE(srcFileContainsAll(source, {"CalendarYrToTm(", "CloseArchive(", "CloseSdFile(", "CloseZipFile(", "Copyright(", "DATE(", "DEBUG_FILE_HANDLE(", "DEBUG_V(", "DeleteSdFile(", "DosDateToTmuDate(", "F(", "FeedWDT(", "FindFirstZipFile(", "GetSdFileSize(", "GetSdInfo(", "OpenSdFile(", "OpenZipFile(", "ProcessCurrentFileInZip(", "ProcessZipFile(", "ReadSdFile(", "ReadZipFile(", "RenameSdFile(", "SeekMode(", "SeekSdFile(", "SeekZipFile(", "String(", "TIME(", "UnzipFiles(", "WriteSdFile(", "_CloseZipFile(", "_OpenZipFile(", "_ReadZipFile(", "_SeekZipFile(", "c_str(", "closeCurrentFile(", "closeZIP(", "equals(", "float(", "flush(", "free(", "getFileInfo(", "getGlobalComment(", "getMaxAllocHeap(", "gotoFirstFile(", "gotoNextFile(", "indexOf(", "int32_t(", "isEmpty(", "logcon(", "makeTime(", "malloc(", "openCurrentFile(", "openZIP(", "println(", "readCurrentFile(", "replace(", "setTime(", "tmYearToCalendar(", "uint16_t(", "uint32_t("}));
 }

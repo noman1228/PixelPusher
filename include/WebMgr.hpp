@@ -22,7 +22,6 @@
 #include "EFUpdate.h"
 #include "output/OutputMgr.hpp"
 #include <ESPAsyncWebServer.h>
-#include <EspalexaDevice.h>
 
 
 class c_WebMgr
@@ -35,19 +34,16 @@ public:
     void ValidateConfig  (config_t * NewConfig);
     void Process         ();
 
-    void onAlexaMessage        (EspalexaDevice * pDevice);
-    void RegisterAlexaCallback (DeviceCallbackFunction cb);
-    bool IsAlexaCallbackValid  () { return (nullptr != pAlexaCallback); }
     void FirmwareUpload        (AsyncWebServerRequest* request, String filename, uint32_t index, uint8_t* data, uint32_t len, bool final);
     void NetworkStateChanged   (bool NewNetworkState);
+    bool FirmwareUpdateIsArriving () { return !FirmwareUploadTimer.IsExpired(); }
     void GetDriverName         (String & Name) { Name = "WebMgr"; }
     void CreateAdminInfoFile   ();
 
 private:
 
     EFUpdate               efupdate;
-    DeviceCallbackFunction pAlexaCallback = nullptr;
-    EspalexaDevice *       pAlexaDevice   = nullptr;
+    FastTimer              FirmwareUploadTimer;
     bool                   HasBeenInitialized = false;
 
 #ifdef ARDUINO_ARCH_ESP32

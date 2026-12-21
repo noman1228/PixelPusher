@@ -99,20 +99,6 @@ public:
 }; // fsm_PlayList_state_PlayingFile
 
 /*****************************************************************************/
-class fsm_PlayList_state_PlayingEffect : public fsm_PlayList_state
-{
-public:
-    fsm_PlayList_state_PlayingEffect() {}
-    virtual ~fsm_PlayList_state_PlayingEffect() {}
-
-    virtual bool Poll ();
-    virtual void Init (c_InputFPPRemotePlayList* Parent);
-    virtual void GetStateName (String & sName) { sName = CN_Effect; }
-    virtual void Start (String & FileName, float SecondsElapsed, uint32_t PlayCount);
-    virtual void Stop (void);
-    virtual void GetStatus (JsonObject& jsonStatus);
-
-}; // fsm_PlayList_state_PlayingEffect
 
 /*****************************************************************************/
 class fsm_PlayList_state_Paused : public fsm_PlayList_state

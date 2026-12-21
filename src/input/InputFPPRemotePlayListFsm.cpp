@@ -22,7 +22,6 @@
 #include "service/FPPDiscovery.h"
 #include "utility/SaferStringConversion.hpp"
 #include "FileMgr.hpp"
-#include "input/InputFPPRemotePlayEffect.hpp"
 #include "input/InputFPPRemotePlayFile.hpp"
 
 //-----------------------------------------------------------------------------
@@ -246,93 +245,6 @@ void fsm_PlayList_state_PlayingFile::GetStatus (JsonObject& jsonStatus)
     // DEBUG_END;
 
 } // fsm_PlayList_state_PlayingFile::GetStatus
-
-//-----------------------------------------------------------------------------
-//-----------------------------------------------------------------------------
-//-----------------------------------------------------------------------------
-bool fsm_PlayList_state_PlayingEffect::Poll ()
-{
-    // DEBUG_START;
-    // DEBUG_V("fsm_PlayList_state_PlayingEffect::Poll");
-
-    pInputFPPRemotePlayList->pInputFPPRemotePlayItem->Poll ();
-
-    if (pInputFPPRemotePlayList->pInputFPPRemotePlayItem->IsIdle ())
-    {
-        // DEBUG_V ("Effect Processing Done");
-        pInputFPPRemotePlayList->Stop ();
-    }
-
-    // DEBUG_END;
-    return false;
-
-} // fsm_PlayList_state_PlayingEffect::Poll
-
-//-----------------------------------------------------------------------------
-void fsm_PlayList_state_PlayingEffect::Init (c_InputFPPRemotePlayList* Parent)
-{
-    // DEBUG_START;
-    // DEBUG_V("fsm_PlayList_state_PlayingEffect::Init");
-
-    pInputFPPRemotePlayList = Parent;
-    static_assert(sizeof(Parent->InputFPPRemotePlayItem) >= sizeof(c_InputFPPRemotePlayEffect));
-    Parent->pInputFPPRemotePlayItem = new(Parent->InputFPPRemotePlayItem) c_InputFPPRemotePlayEffect (Parent->GetInputChannelId ());
-
-    Parent->pCurrentFsmState = &(Parent->fsm_PlayList_state_PlayingEffect_imp);
-
-    // DEBUG_END;
-
-} // fsm_PlayList_state_PlayingEffect::Init
-
-//-----------------------------------------------------------------------------
-void fsm_PlayList_state_PlayingEffect::Start (String & FileName, float SecondsElapsed, uint32_t PlayCount)
-{
-    // DEBUG_START;
-    // DEBUG_V("fsm_PlayList_state_PlayingEffect::Start");
-
-    // DEBUG_V (String ("      FileName: '") + FileName + "'");
-    // DEBUG_V (String ("SecondsElapsed: '") + String (SecondsElapsed) + "'");
-    // DEBUG_V (String ("       FrameId: '") + String (PlayCount) + "'");
-
-    pInputFPPRemotePlayList->pInputFPPRemotePlayItem->SetDuration (SecondsElapsed);
-    pInputFPPRemotePlayList->pInputFPPRemotePlayItem->Start (FileName, 0.0, PlayCount);
-
-    // DEBUG_END;
-
-} // fsm_PlayList_state_PlayingEffect::Start
-
-//-----------------------------------------------------------------------------
-void fsm_PlayList_state_PlayingEffect::Stop (void)
-{
-    // DEBUG_START;
-    // DEBUG_V("fsm_PlayList_state_PlayingEffect::Stop");
-
-    c_InputFPPRemotePlayItem* pInputFPPRemotePlayItemTemp = pInputFPPRemotePlayList->pInputFPPRemotePlayItem;
-
-    // This redirects async requests to a safe place.
-    pInputFPPRemotePlayList->fsm_PlayList_state_Idle_imp.Init (pInputFPPRemotePlayList);
-    // DEBUG_V ("");
-
-    pInputFPPRemotePlayItemTemp->Stop ();
-    pInputFPPRemotePlayList->pInputFPPRemotePlayItem = nullptr;
-    pInputFPPRemotePlayItemTemp->~c_InputFPPRemotePlayItem();
-
-    // DEBUG_END;
-
-} // fsm_PlayList_state_PlayingEffect::Stop
-
-//-----------------------------------------------------------------------------
-void fsm_PlayList_state_PlayingEffect::GetStatus (JsonObject& jsonStatus)
-{
-    // DEBUG_START;
-    // DEBUG_V("fsm_PlayList_state_PlayingEffect::GetStatus");
-
-    JsonObject EffectStatus = jsonStatus[(char*)CN_Effect].to<JsonObject> ();
-    pInputFPPRemotePlayList->pInputFPPRemotePlayItem->GetStatus (EffectStatus);
-
-    // DEBUG_END;
-
-} // fsm_PlayList_state_PlayingEffect::GetStatus
 
 //-----------------------------------------------------------------------------
 //-----------------------------------------------------------------------------

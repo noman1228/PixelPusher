@@ -22,15 +22,13 @@
 */
 
 #include "ESPixelStick.h"
+#include "FeatureStateGuard.hpp"
 #include "network/NetworkMgr.hpp"
 
 //-----------------------------------------------------------------------------
 // bring in driver definitions
 #include "input/InputDisabled.hpp"
 #include "input/InputE131.hpp"
-#include "input/InputEffectEngine.hpp"
-#include "input/InputMQTT.h"
-#include "input/InputAlexa.h"
 #include "input/InputDDP.h"
 #include "input/InputFPPRemote.h"
 #include "input/InputArtnet.hpp"
@@ -65,7 +63,7 @@ struct InputTypeXlateMap_t
     c_InputMgr::e_InputChannelIds ChannelId;
 };
 
-static const InputTypeXlateMap_t InputTypeXlateMap[c_InputMgr::e_InputType::InputType_End] =
+static const InputTypeXlateMap_t InputTypeXlateMap[] =
 {
     {c_InputMgr::e_InputType::InputType_E1_31,    "E1.31",      c_InputMgr::e_InputChannelIds::InputPrimaryChannelId},
     {c_InputMgr::e_InputType::InputType_DDP,      "DDP",        c_InputMgr::e_InputChannelIds::InputPrimaryChannelId},
@@ -73,9 +71,6 @@ static const InputTypeXlateMap_t InputTypeXlateMap[c_InputMgr::e_InputType::Inpu
     {c_InputMgr::e_InputType::InputType_FPP,      "FPP Remote", c_InputMgr::e_InputChannelIds::InputSecondaryChannelId},
 #endif // def SUPPORT_FPP
     {c_InputMgr::e_InputType::InputType_Artnet,   "Artnet",     c_InputMgr::e_InputChannelIds::InputPrimaryChannelId},
-    {c_InputMgr::e_InputType::InputType_Effects,  "Effects",    c_InputMgr::e_InputChannelIds::InputSecondaryChannelId},
-    {c_InputMgr::e_InputType::InputType_MQTT,     "MQTT",       c_InputMgr::e_InputChannelIds::InputSecondaryChannelId},
-    {c_InputMgr::e_InputType::InputType_Alexa,    "Alexa",      c_InputMgr::e_InputChannelIds::InputSecondaryChannelId},
     {c_InputMgr::e_InputType::InputType_Disabled, "Disabled",   c_InputMgr::e_InputChannelIds::InputChannelId_ALL}
 };
 
@@ -143,7 +138,6 @@ c_InputMgr::c_InputMgr ()
         CurrentInput.DriverInUse = false;
         CurrentInput.DriverId = InputChannelDriversIndex;
 
-        EffectEngineIsConfiguredToRun[InputChannelDriversIndex] = false;
         ++InputChannelDriversIndex;
     }
 
@@ -177,6 +171,9 @@ c_InputMgr::~c_InputMgr ()
 ///< Start the module
 void c_InputMgr::Begin (uint32_t BufferSize)
 {
+#ifdef ARDUINO_ARCH_ESP32
+    PixelPusherStateMutex();
+#endif
     // DEBUG_START;
 
     // DEBUG_V(String("Current CPU ID: ") + String(xPortGetCoreID()));
@@ -187,7 +184,7 @@ void c_InputMgr::Begin (uint32_t BufferSize)
     // prevent recalls
     if (true == HasBeenInitialized) { return; }
 
-    String temp = String (F("Effects Control"));
+    String temp = String (F("File Control"));
     ExternalInput.Init (0,0, c_ExternalInput::Polarity_t::ActiveLow, temp);
 
     // make sure the pointers are set up properly
@@ -222,12 +219,12 @@ void c_InputMgr::CreateJsonConfig (JsonObject & jsonConfig)
     // add IM config parameters
     // DEBUG_V ("");
 
-    JsonObject InputMgrButtonData = jsonConfig[IM_EffectsControlButtonName];
+    JsonObject InputMgrButtonData = jsonConfig[IM_FileControlButtonName];
 
     if (!InputMgrButtonData)
     {
         // DEBUG_V ("Create button data");
-        InputMgrButtonData = jsonConfig[IM_EffectsControlButtonName].to<JsonObject> ();
+        InputMgrButtonData = jsonConfig[IM_FileControlButtonName].to<JsonObject> ();
     }
     // DEBUG_V ("");
 
@@ -321,16 +318,14 @@ void c_InputMgr::CreateNewConfig ()
     JsonWrite(JsonConfig, CN_cfgver, ConstConfig.CurrentConfigVersion);
 
     // DEBUG_V ("for each Input type");
-    for (int InputTypeId = int (InputType_Start);
-         InputTypeId < int (InputType_End);
-         ++InputTypeId)
+    for (const auto & InputType : InputTypeXlateMap)
     {
         // DEBUG_V(String("instantiate the Input type: ") + InputTypeId);
         // DEBUG_V("for each input channel");
         for (auto & CurrentInput : InputChannelDrivers)
         {
             // DEBUG_V(String("DriverId: ") + CurrentInput.DriverId);
-            InstantiateNewInputChannel (e_InputChannelIds(CurrentInput.DriverId), e_InputType(InputTypeId), false);
+            InstantiateNewInputChannel (e_InputChannelIds(CurrentInput.DriverId), InputType.id, false);
         }// end for each interface
 
         // DEBUG_V ("collect the config data");
@@ -372,6 +367,7 @@ void c_InputMgr::GetConfig (byte * Response, uint32_t maxlen)
 //-----------------------------------------------------------------------------
 void c_InputMgr::GetStatus (JsonObject& jsonStatus)
 {
+    FEATURE_STATE_GUARD;
     // DEBUG_START;
 
     JsonObject InputButtonStatus = jsonStatus[F ("inputbutton")].to<JsonObject> ();
@@ -536,60 +532,6 @@ void c_InputMgr::InstantiateNewInputChannel (e_InputChannelIds ChannelIndex, e_I
                 break;
             }
 
-            case e_InputType::InputType_Effects:
-            {
-                if (InputTypeIsAllowedOnChannel (InputType_Effects, ChannelIndex))
-                {
-                    if (!IsBooting)
-                    {
-                        logcon (String (F ("Starting Effects Engine for channel '")) + ChannelIndex + "'.");
-                    }
-                    AllocateInput(c_InputEffectEngine, InputChannelDrivers, ChannelIndex, InputType_Effects, InputDataBufferSize);
-                    // DEBUG_V ("");
-                }
-                else
-                {
-                    AllocateInput(c_InputDisabled, InputChannelDrivers, ChannelIndex, InputType_Disabled, InputDataBufferSize);
-                }
-                break;
-            }
-
-            case e_InputType::InputType_MQTT:
-            {
-                if (InputTypeIsAllowedOnChannel (InputType_MQTT, ChannelIndex))
-                {
-                    if (!IsBooting)
-                    {
-                        logcon (String (F ("Starting MQTT for channel '")) + ChannelIndex + "'.");
-                    }
-                    AllocateInput(c_InputMQTT, InputChannelDrivers, ChannelIndex, InputType_MQTT, InputDataBufferSize);
-                    // DEBUG_V ("");
-                }
-                else
-                {
-                    AllocateInput(c_InputDisabled, InputChannelDrivers, ChannelIndex, InputType_Disabled, InputDataBufferSize);
-                }
-                break;
-            }
-
-            case e_InputType::InputType_Alexa:
-            {
-                if (InputTypeIsAllowedOnChannel (InputType_Alexa, ChannelIndex))
-                {
-                    if (!IsBooting)
-                    {
-                        logcon (String (F ("Starting Alexa for channel '")) + ChannelIndex + "'.");
-                    }
-                    AllocateInput(c_InputAlexa, InputChannelDrivers, ChannelIndex, InputType_Alexa, InputDataBufferSize);
-                    // DEBUG_V ("");
-                }
-                else
-                {
-                    AllocateInput(c_InputDisabled, InputChannelDrivers, ChannelIndex, InputType_Disabled, InputDataBufferSize);
-                }
-                break;
-            }
-
             case e_InputType::InputType_DDP:
             {
                 if (InputTypeIsAllowedOnChannel (InputType_DDP, ChannelIndex))
@@ -687,6 +629,7 @@ void c_InputMgr::InstantiateNewInputChannel (e_InputChannelIds ChannelIndex, e_I
 */
 void c_InputMgr::LoadConfig ()
 {
+    FEATURE_STATE_GUARD;
     // DEBUG_START;
 
     ConfigLoadNeeded = NO_CONFIG_NEEDED;
@@ -734,6 +677,8 @@ void c_InputMgr::LoadConfig ()
 ///< Called from loop(), renders Input data
 void c_InputMgr::Process ()
 {
+    FEATURE_STATE_GUARD;
+    if (FileExtractionPaused || OutputMgr.IsTestModeActive()) { return; }
     // DEBUG_START;
     // do we need to save the current config?
 
@@ -797,7 +742,9 @@ void c_InputMgr::Process ()
         // Tell the WiFi driver whether show data is arriving on the primary input. It
         // holds off roaming to another AP while it is, the same signal that pauses the
         // secondary input.
+    #ifdef SUPPORT_WIFI
         NetworkMgr.SetPrimaryInputIsActive (!BlankTimerHasExpired (InputPrimaryChannelId));
+    #endif // def SUPPORT_WIFI
 
         if (RebootNeeded)
         {
@@ -813,6 +760,7 @@ void c_InputMgr::Process ()
 //-----------------------------------------------------------------------------
 void c_InputMgr::ProcessButtonActions (c_ExternalInput::InputValue_t value)
 {
+    FEATURE_STATE_GUARD;
     // DEBUG_START;
 
     for(auto & CurrentInput : InputChannelDrivers)
@@ -864,7 +812,7 @@ bool c_InputMgr::FindJsonChannelConfig (JsonObject& jsonConfig,
         }
 
         // extract my own config data here
-        JsonObject InputButtonConfig = InputChannelMgrData[IM_EffectsControlButtonName];
+        JsonObject InputButtonConfig = InputChannelMgrData[IM_FileControlButtonName];
         if (InputButtonConfig)
         {
             // DEBUG_V ("Found Input Button Config");
@@ -937,7 +885,7 @@ bool c_InputMgr::ProcessJsonConfig (JsonObject & jsonConfig)
             // DEBUG_V ("");
 
             // is it a valid / supported channel type
-            if (/*(ChannelType < uint32_t (InputType_Start)) ||*/ (ChannelType >= uint32_t (InputType_End)))
+            if (/*(ChannelType < uint32_t (InputType_Start)) ||*/ (ChannelType >= uint32_t (InputType_End) || !InputTypeIsAllowedOnChannel(e_InputType(ChannelType), e_InputChannelIds(ChannelIndex))))
             {
                 // if not, flag an error and move on to the next channel
                 logcon (String (MN_19) + ChannelType + String (MN_20) + ChannelIndex + String(MN_03));
@@ -963,7 +911,6 @@ bool c_InputMgr::ProcessJsonConfig (JsonObject & jsonConfig)
 
             if(InputChannelDrivers[ChannelIndex].DriverInUse)
             {
-                EffectEngineIsConfiguredToRun[ChannelIndex] = (e_InputType::InputType_Effects == ((c_InputCommon*)(InputChannelDrivers[ChannelIndex].InputDriver))->GetInputType()) ? true : false;
 
                 // send the config to the driver. At this level we have no idea what is in it
                 ((c_InputCommon*)(InputChannelDrivers[ChannelIndex].InputDriver))->SetConfig (InputChannelDriverConfig);
@@ -1073,6 +1020,7 @@ void c_InputMgr::SetConfig(JsonDocument & NewConfigData)
 //-----------------------------------------------------------------------------
 void c_InputMgr::SetBufferInfo (uint32_t BufferSize)
 {
+    FEATURE_STATE_GUARD;
     // DEBUG_START;
 
     InputDataBufferSize = BufferSize;
@@ -1098,6 +1046,7 @@ void c_InputMgr::SetBufferInfo (uint32_t BufferSize)
 //-----------------------------------------------------------------------------
 void c_InputMgr::SetOperationalState (bool ActiveFlag)
 {
+    FEATURE_STATE_GUARD;
     // DEBUG_START;
     // DEBUG_V(String("ActiveFlag: ") + String(ActiveFlag));
 
@@ -1109,7 +1058,7 @@ void c_InputMgr::SetOperationalState (bool ActiveFlag)
         // DEBUG_V ("");
         if (CurrentInput.DriverInUse)
         {
-            ((c_InputCommon*)(CurrentInput.InputDriver))->SetOperationalState(ActiveFlag);
+            ((c_InputCommon*)(CurrentInput.InputDriver))->SetOperationalState(ActiveFlag && !FileExtractionPaused);
             // DEBUG_V ("");
         }
     }
@@ -1121,6 +1070,7 @@ void c_InputMgr::SetOperationalState (bool ActiveFlag)
 //-----------------------------------------------------------------------------
 void c_InputMgr::NetworkStateChanged (bool _IsConnected)
 {
+    FEATURE_STATE_GUARD;
     // DEBUG_START;
 
     IsConnected = _IsConnected;
@@ -1140,3 +1090,29 @@ void c_InputMgr::NetworkStateChanged (bool _IsConnected)
 
 // create a global instance of the Input channel factory
 c_InputMgr InputMgr;
+
+void c_InputMgr::SetFileExtractionPaused(bool paused)
+{
+    FEATURE_STATE_GUARD;
+    if (FileExtractionPaused == paused) return;
+    FileExtractionPaused = paused;
+#ifdef SUPPORT_FPP
+    if (paused)
+    {
+        for (auto & input : InputChannelDrivers)
+        {
+            if (!input.DriverInUse) continue;
+            auto * driver = reinterpret_cast<c_InputCommon *>(input.InputDriver);
+            if (driver->GetInputType() != InputType_FPP) continue;
+            auto * player = static_cast<c_InputFPPRemote *>(driver);
+            if (player->pInputFPPRemotePlayItem) player->pInputFPPRemotePlayItem->SetOperationalState(true);
+            player->StopPlaying();
+        }
+    }
+#endif
+    const bool active = !PauseProcessing && !FileExtractionPaused;
+    for (auto & input : InputChannelDrivers)
+    {
+        if (input.DriverInUse) reinterpret_cast<c_InputCommon *>(input.InputDriver)->SetOperationalState(active);
+    }
+}

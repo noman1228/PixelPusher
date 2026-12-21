@@ -26,6 +26,7 @@
 #include "SdFat.h"
 #include <map>
 #include <vector>
+#include <atomic>
 
 #ifdef ARDUINO_ARCH_ESP32
 #   ifdef SIMULATE_SD
@@ -44,6 +45,11 @@ extern SdFat sd;
 #   define ESP_SDFS SdFile
 #endif // !ARDUINO_ARCH_ESP32
 
+// FSEQ V2 files with compressed frame data are converted on cards that are driven through SdFat
+#if defined (SUPPORT_SD) && !defined (SIMULATE_SD) && !defined (SUPPORT_SD_MMC)
+#   define SUPPORT_FSEQ_CONVERT
+#endif // defined (SUPPORT_SD) && !defined (SIMULATE_SD) && !defined (SUPPORT_SD_MMC)
+
 class c_FileMgr
 {
 public:
@@ -57,9 +63,15 @@ public:
     typedef uint32_t FileId;
     const static FileId INVALID_FILE_HANDLE = 0;
 
+    bool IsUploadInProgress() const;
+    bool SdFileExists(const String & FileName);
     void    Begin     ();
     void    Poll      ();
-    void    RequestFseqListRebuild () { FseqListRebuildRequestMs = millis () | 1; }   ///< rebuild from Poll() a second from now, outside the caller's context
+    void    SetFtpSessionOpen (bool value) { FtpSessionOpen = value; NoteFtpActivity (); }
+    void    NoteFtpActivity ();
+    bool    IsFtpSessionOpen () { return FtpSessionOpen; }
+    void    NoteCardRoomChanged ();
+    void    RequestFseqListRebuild ();
     void    ServePendingFseqListRebuild (bool Now);  ///< run a requested rebuild once its delay has passed, or at once when Now
     void    GetConfig (JsonObject& json);
     bool    SetConfig (JsonObject& json);
@@ -141,6 +153,8 @@ public:
 }
 
 private:
+    void    PollFileConversion ();
+    bool    IsBusyForFileConversion ();
     void    SetSpiIoPins ();
     void    SetSdSpeed ();
     void    ResetSdCard ();
@@ -185,6 +199,7 @@ private:
     uint8_t  sd_pwr_on  = DEFAULT_SD_POWER_ON;
     uint16_t sd_pwr_dly = 1000;
     #endif // def DEFAULT_SD_POWER_PIN
+    std::atomic<bool> FeatureUploadInProgress {false};
     FileId   fsUploadFileHandle;
     String   fsUploadFileName;
     String   fsUploadTempName;              ///< the upload is written under this name and renamed when it is complete
@@ -193,7 +208,14 @@ private:
     uint32_t fsUploadTailSizeDecision = UINT32_MAX; ///< the buffer size SdFileUploadStopsOutputs() decided on for the next upload, UINT32_MAX when it was not asked
     uint32_t fsUploadStartTime;
     uint32_t fsUploadLastProgressMS = 0;
-    uint32_t FseqListRebuildRequestMs = 0;   ///< millis() of the last rebuild request, 0 when none is pending
+    FastTimer FseqListRebuildTimer;          ///< the delay between a rebuild request and the rebuild
+    FastTimer ConvertQuietTimer;             ///< the time nothing may be uploading or playing before the reboot that converts waiting files
+    FastTimer FtpSessionIdleTimer;           ///< runs for ten minutes after each sign of life of the FTP session
+    uint32_t NumFilesToConvert = 0;          ///< compressed sequences the last list build found
+    uint32_t FilesToConvertKB = 0;           ///< their size on the card, compressed as they are
+    uint32_t ConvertSignature = 0;           ///< stands for the set of files the last list build found waiting
+    uint32_t BootConvertSignature = 0;       ///< the same for what the start left waiting: a reboot for that set would change nothing
+    uint32_t NumFilesWithoutRoom = 0;        ///< of the waiting files, those the card had no room to convert
     char     FtpUserName[65] = "esps";
     char     FtpPassword[65] = "esps";
     char     WelcomeString[65] = "ESPS V4 FTP";
@@ -201,6 +223,11 @@ private:
     uint64_t SdCardSize = 0;
     uint32_t MaxSdSpeed = MaxSdTransSpeedMHz;
     bool     FoundZipFile = false;
+    bool     ConvertRebootArmed = false;     ///< files wait that the start did not leave waiting, so a reboot to convert or unzip is worth taking
+    bool     FtpSessionOpen = false;
+    bool     ConvertRebootRequested = false; ///< the reboot to convert is counting down
+    bool     ConvertQuietCounting = false;   ///< ConvertQuietTimer is running
+    bool     FseqListRebuildRequested = false; ///< FseqListRebuildTimer is running for a request
 
 public: struct __attribute__((__packed__, aligned(4))) CSD {
 	public: union {

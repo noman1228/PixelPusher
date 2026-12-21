@@ -54,6 +54,7 @@ public:
     uint32_t    GetNumOutputBufferBytesNeeded () { return 1; }
     uint32_t    GetNumOutputBufferChannelsServiced () { return 1; }
     bool        ValidateGpio (gpio_num_t ConsoleTxGpio, gpio_num_t ConsoleRxGpio);
+    void SetTestModePaused(bool paused, bool restore = true) override;
     void        RelayUpdate (String & NewValue, String & Response);
 
 private:
@@ -65,6 +66,8 @@ private:
     void    OutputValue (uint8_t NewValue);
 
     // config data
+    bool TestModePaused = false;
+    uint8_t TestModeSavedValue = 0;
     bool        httpEnabled;
     bool        InvertOutput;
     bool        Pwm;

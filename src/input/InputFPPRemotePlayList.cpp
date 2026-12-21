@@ -225,17 +225,7 @@ bool c_InputFPPRemotePlayList::ProcessPlayListEntry ()
             fsm_PlayList_state_PlayingFile_imp.Init (this);
         }
 
-        else if (PlayListEntryType.equals (CN_effect))
-        {
-            JsonObject EffectConfig = JsonPlayListArrayEntry[(char*)CN_config].to<JsonObject>();
-            serializeJson (EffectConfig, PlayListEntryName);
-
-            FrameId = 10;
-            setFromJSON (FrameId, JsonPlayListArrayEntry, CN_duration);
-
-            fsm_PlayList_state_PlayingEffect_imp.Init (this);
-        }
-
+        // Effect entries are unsupported; file and pause entries retain upstream behavior.
         else if (PlayListEntryType.equals (F ("pause")))
         {
             uint32_t PlayListEntryDuration = 0;

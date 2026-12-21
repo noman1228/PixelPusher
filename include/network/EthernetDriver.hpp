@@ -20,6 +20,7 @@
 
 #include "ESPixelStick.h"
 #ifdef SUPPORT_ETHERNET
+#include <WiFiType.h>
 
 // forward declaration
 class c_EthernetDriver;

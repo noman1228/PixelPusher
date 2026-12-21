@@ -18,6 +18,7 @@
 */
 
 #include "WebMgr.hpp"
+#include "UnzipFiles.hpp"
 #include "FileMgr.hpp"
 
 #include "input/InputMgr.hpp"
@@ -36,15 +37,9 @@
 #include "service/SensorDS18B20.h"
 #endif // def SUPPORT_SENSOR_DS18B20
 
-// #define ESPALEXA_DEBUG
-#define ESPALEXA_MAXDEVICES 2
-#define ESPALEXA_ASYNC //it is important to define this before #include <Espalexa.h>!
-#include <Espalexa.h>
 
 const uint8_t HTTP_PORT = 80;      ///< Default web server port
 
-static Espalexa         espalexa;
-static EspalexaDevice   AlexaDevice;
 static EFUpdate         efupdate; /// EFU Update Handler
 static AsyncWebServer   webServer (HTTP_PORT);  // Web Server
 
@@ -194,6 +189,81 @@ void c_WebMgr::init ()
     	webServer.on ("/XJ", HTTP_POST | HTTP_GET | HTTP_OPTIONS, [this](AsyncWebServerRequest* request)
         {
             ProcessXJRequest (request);
+        });
+
+        webServer.on ("/api/testmode", HTTP_GET | HTTP_POST | HTTP_OPTIONS, [](AsyncWebServerRequest* request)
+        {
+            if (request->method() == HTTP_OPTIONS)
+            {
+                request->send(200);
+                return;
+            }
+
+            JsonDocument responseDoc;
+            JsonObject response = responseDoc.to<JsonObject>();
+            String error;
+            int responseCode = 200;
+            if (request->method() == HTTP_POST)
+            {
+                JsonDocument commandDoc;
+                JsonObject command = commandDoc.to<JsonObject>();
+                if (!request->hasParam("active", true))
+                {
+                    error = F("The active field is required.");
+                }
+                else
+                {
+                    String active = request->getParam("active", true)->value();
+                    if (active == "true" || active == "1") { command["active"] = true; }
+                    else if (active == "false" || active == "0") { command["active"] = false; }
+                    else { error = F("The active field must be true or false."); }
+                }
+
+                // A stop only needs active=false, even if other form fields are invalid.
+                if (error.isEmpty() && command["active"].as<bool>())
+                {
+                    if (request->hasParam("pattern", true))
+                    {
+                        command["pattern"] = request->getParam("pattern", true)->value();
+                    }
+                    const char* fields[] = {"output", "pixel", "brightness", "interval", "segment"};
+                    for (const char* field : fields)
+                    {
+                        if (!request->hasParam(field, true)) { continue; }
+                        String value = request->getParam(field, true)->value();
+                        bool valid = !value.isEmpty() && value.length() <= 11;
+                        for (size_t i = 0; valid && i < value.length(); ++i)
+                        {
+                            valid = (value[i] >= '0' && value[i] <= '9') ||
+                                    (i == 0 && value[i] == '-' && value.length() > 1);
+                        }
+                        int64_t number = valid ? strtoll(value.c_str(), nullptr, 10) : 0;
+                        if (!valid || number < INT32_MIN || number > INT32_MAX)
+                        {
+                            error = String(field) + F(" must be a whole number.");
+                            break;
+                        }
+                        command[field] = int32_t(number);
+                    }
+                }
+
+                if (error.isEmpty() && !OutputMgr.SetTestMode(command, error))
+                {
+                    responseCode = 409;
+                }
+                else if (!error.isEmpty())
+                {
+                    responseCode = 400;
+                }
+            }
+
+            if (error.isEmpty()) { OutputMgr.GetTestModeStatus(response); }
+            else { response["error"] = error; }
+            String body;
+            serializeJson(responseDoc, body);
+            AsyncWebServerResponse* reply = request->beginResponse(responseCode, CN_applicationSLASHjson, body);
+            reply->addHeader("Cache-Control", "no-store");
+            request->send(reply);
         });
 
     	webServer.on ("/settime", HTTP_POST | HTTP_GET | HTTP_OPTIONS, [this](AsyncWebServerRequest* request)
@@ -385,6 +455,13 @@ void c_WebMgr::init ()
                 // DEBUG_V (String ("url: ") + String (request->url ()));
                 String filename = request->url ().substring (String (F("/file/delete")).length ());
                 // DEBUG_V (String ("filename: ") + String (filename));
+#ifdef SUPPORT_UNZIP
+                if (gUnzipFiles.IsFileInUse(filename))
+                {
+                    request->send(409, CN_applicationSLASHjson, F("{\"error\":\"File is being extracted\"}"));
+                    return;
+                }
+#endif
                 FileMgr.DeleteSdFile(filename);
                     request->send (200, CN_applicationSLASHjson, F("{\"status\":\"Deleted\"}"));
             }
@@ -667,37 +744,14 @@ void c_WebMgr::init ()
                 {
                     request->send(200);
                 }
-                else if (true == this->IsAlexaCallbackValid())
-                {
-                    // DEBUG_V ("IsAlexaCallbackValid == true");
-                    if (!espalexa.handleAlexaApiCall (request)) //if you don't know the URI, ask espalexa whether it is an Alexa control request
-                    {
-                        // DEBUG_V ("Alexa Callback could not resolve the request");
-                        request->send (404, CN_applicationSLASHjson, F("{\"status\":\"Page Not found\"}"));
-                    }
-                }
                 else
                 {
-                    // DEBUG_V ("IsAlexaCallbackValid == false");
                     request->send (404, CN_applicationSLASHjson, F("{\"status\":\"Page Not found\"}"));
         		}
             });
 
-    	//give espalexa a pointer to the server object so it can use your server instead of creating its own
-    	espalexa.begin (&webServer);
-
-        // webServer.begin ();
-
-        pAlexaDevice = new((char*)&AlexaDevice) EspalexaDevice (String (F ("ESP")), [this](EspalexaDevice* pDevice)
-        {
-            this->onAlexaMessage (pDevice);
-
-        }, EspalexaDeviceType::extendedcolor);
-
-    	pAlexaDevice->setName (config.id);
-    	espalexa.addDevice (pAlexaDevice);
-    	espalexa.setDiscoverable ((nullptr != pAlexaCallback) ? true : false);
-
+        // Alexa no longer owns startup; bind HTTP after all routes are installed.
+        webServer.begin ();
     	logcon (String (F ("Web server listening on port ")) + HTTP_PORT);
 
         HasBeenInitialized = true;
@@ -706,30 +760,6 @@ void c_WebMgr::init ()
 }
 
 //-----------------------------------------------------------------------------
-void c_WebMgr::RegisterAlexaCallback (DeviceCallbackFunction cb)
-{
-    // DEBUG_START;
-
-    pAlexaCallback = cb;
-    espalexa.setDiscoverable (IsAlexaCallbackValid());
-
-    // DEBUG_END;
-} // RegisterAlexaCallback
-
-//-----------------------------------------------------------------------------
-void c_WebMgr::onAlexaMessage (EspalexaDevice* dev)
-{
-    // DEBUG_START;
-    if (true == IsAlexaCallbackValid())
-    {
-        // DEBUG_V ("");
-
-        pAlexaCallback (dev);
-    }
-    // DEBUG_END;
-
-} // onAlexaMessage
-
 #ifdef SUPPORT_DEVICE_OPTION_LIST
 //-----------------------------------------------------------------------------
 void c_WebMgr::GetDeviceOptions ()
@@ -843,6 +873,9 @@ void c_WebMgr::ProcessXJRequest (AsyncWebServerRequest* client)
     // Get File Manager Stats
     // DEBUG_V ("FileMgr.GetStatus");
     FileMgr.GetStatus (system);
+#ifdef SUPPORT_UNZIP
+    gUnzipFiles.GetStatus(system);
+#endif
     // DEBUG_V ("");
 
     // DEBUG_V("Send XJ response");
@@ -982,6 +1015,10 @@ void c_WebMgr::FirmwareUpload (AsyncWebServerRequest* request,
                                uint32_t len,
                                bool final)
 {
+    // a piece of a firmware update: FileMgr holds its reboot to convert files off while they keep coming
+    FirmwareUploadTimer.StartTimer (60000, false);
+    // a reboot that somebody asked for just before the update began must not cut it off
+    DelayReboot (100000);
     // DEBUG_START;
 
     do // once
@@ -1076,13 +1113,6 @@ void c_WebMgr::FirmwareUpload (AsyncWebServerRequest* request,
  */
 void c_WebMgr::Process ()
 {
-    if(HasBeenInitialized)
-    {
-        if (true == IsAlexaCallbackValid())
-        {
-        	espalexa.loop ();
-        }
-    }
 } // Process
 
 //-----------------------------------------------------------------------------

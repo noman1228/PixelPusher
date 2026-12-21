@@ -1,3 +1,9 @@
+# PixelPusher
+
+ESPixelStick-based firmware with selected Pixler GUI, OLED, decompression-status, and Test Mode features. See [PixelPusher build and migration notes](PIXELPUSHER.md).
+
+---
+
 # ESPixelStick Firmware
 
 [![Build Status](https://github.com/forkineye/ESPixelStick/actions/workflows/build.yml/badge.svg)](https://github.com/forkineye/ESPixelStick/actions/workflows/build.yml)

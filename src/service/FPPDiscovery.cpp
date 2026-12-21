@@ -1195,6 +1195,15 @@ void c_FPPDiscovery::GetSysInfoJSON (JsonObject & jsonResponse)
     // JsonWrite(jsonResponse, F ("zip"),          false);
 #endif // def SUPPORT_UNZIP
 
+#ifdef SUPPORT_FSEQ_CONVERT
+    // The compressions of an FSEQ V2 file that this controller converts by itself once the file is on the card.
+    // A sequencer that knows this key can send the compressed sequence as it is, in place of a zip archive or of
+    // the uncompressed file.
+    JsonArray jsonFseqCompression = jsonResponse[F ("fseqCompression")].to<JsonArray> ();
+    jsonFseqCompression.add (F ("zstd"));
+    jsonFseqCompression.add (F ("zlib"));
+#endif // def SUPPORT_FSEQ_CONVERT
+
     JsonObject jsonResponseUtilization = jsonResponse[F ("Utilization")].to<JsonObject> ();
     // FPP shows this field as the percentage of memory in use
 #ifdef ARDUINO_ARCH_ESP8266
@@ -1242,11 +1251,6 @@ void c_FPPDiscovery::GetSysInfoJSON (JsonObject & jsonResponse)
 void c_FPPDiscovery::GetStatusJSON (JsonObject & JsonData, bool adv)
 {
     // DEBUG_START;
-    JsonObject JsonDataMqtt = JsonData[F ("MQTT")].to<JsonObject>();
-
-    JsonWrite(JsonDataMqtt, F ("configured"), false);
-    JsonWrite(JsonDataMqtt, F ("connected"),  false);
-
     JsonObject JsonDataCurrentPlaylist = JsonData[F ("current_playlist")].to<JsonObject> ();
 
     JsonWrite(JsonDataCurrentPlaylist, CN_count,          "0");
@@ -1262,7 +1266,8 @@ void c_FPPDiscovery::GetStatusJSON (JsonObject & JsonData, bool adv)
     JsonWrite(JsonData, F ("fppd"),           F ("running"));
     JsonWrite(JsonData, F ("current_song"),   emptyString);
 
-    if (false == PlayingFile())
+    // a player that is waiting for its sequence to open has no file name yet: that is still idle
+    if ((false == PlayingFile()) || (false == InputFPPRemote->HasFileName ()))
     {
         JsonWrite(JsonData, CN_current_sequence,   emptyString);
         JsonWrite(JsonData, CN_playlist,           emptyString);

@@ -23,7 +23,9 @@
 */
 
 #include "ESPixelStick.h"
+#ifdef SUPPORT_WIFI
 #include "WiFiDriver.hpp"
+#endif // def SUPPORT_WIFI
 #ifdef SUPPORT_ETHERNET
 #   include "EthernetDriver.hpp"
 #endif // def SUPPORT_ETHERNET
@@ -47,8 +49,19 @@ public:
     bool IsConnected () { return (IsWiFiConnected || IsEthernetConnected); }
     void GetHostname (String & name) { name = hostname; }
     IPAddress GetlocalIP ();
-    String GetWiFiMacAddress() {return WiFiDriver.GetWiFiMacAddress();}
+    String GetWiFiMacAddress()
+    {
+#ifdef SUPPORT_WIFI
+        return WiFiDriver.GetWiFiMacAddress();
+#elif defined(SUPPORT_ETHERNET)
+        return EthernetDriver.GetMacAddress();
+#else
+        return String();
+#endif
+    }
+#ifdef SUPPORT_WIFI
     void SetPrimaryInputIsActive (bool value) { WiFiDriver.SetPrimaryInputIsActive (value); }
+#endif // def SUPPORT_WIFI
 
 private:
     bool Validate ();
@@ -56,7 +69,9 @@ private:
     void SetWiFiEnable ();
     void UpdateMdns (bool currentState);
 
+#ifdef SUPPORT_WIFI
     c_WiFiDriver     WiFiDriver;
+#endif // def SUPPORT_WIFI
 #ifdef SUPPORT_ETHERNET
     c_EthernetDriver EthernetDriver;
 #endif // def SUPPORT_ETHERNET
