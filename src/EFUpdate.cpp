@@ -178,7 +178,9 @@ bool EFUpdate::process(uint8_t *data, uint32_t len) {
                 // DEBUG_V ("DATA");
                 uint32_t toWrite;
 
-                toWrite = (_record.size - _loc < len) ? _record.size - _loc : len - index;
+                // A chunk may include a record header before its image data.
+                // Only consume bytes still available after that header.
+                toWrite = (_record.size - _loc < len - index) ? _record.size - _loc : len - index;
                 // DEBUG_V ("Call Update.write");
                 // DEBUG_V (String ("toWrite: 0x") + String (toWrite, HEX));
                 // DEBUG_V (String ("   data: 0x") + String (uint32_t(data) + index, HEX));

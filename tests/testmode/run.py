@@ -60,6 +60,10 @@ def main():
     (BUILD / "base_relay_methods.inc").write_text(
         method(relay_source, "void c_OutputRelay::OutputValue(") +
         method(relay_source, "void c_OutputRelay::SetTestModePaused("), encoding="utf-8")
+    common_source = (ROOT / "src/output/OutputCommon.cpp").read_text(encoding="utf-8-sig")
+    (BUILD / "output_common_methods.inc").write_text(
+        method(common_source, "void c_OutputCommon::WriteChannelData (") +
+        method(common_source, "void c_OutputCommon::ReadChannelData("), encoding="utf-8")
     web_source = (ROOT / "src/WebMgr.cpp").read_text(encoding="utf-8-sig")
     init = method(web_source, "void c_WebMgr::init ()")
     assert init.count("webServer.begin ();") == 1, "HTTP must start directly, independently of Alexa"
@@ -71,7 +75,7 @@ def main():
     init = init[:routes_start] + "        ++webServer.registrations;\n" + init[bind_start:init.index(";", bind_start)+1] + "\n" + init[routes_end:]
     web_methods = method(web_source, "void c_WebMgr::Begin (") + method(web_source, "void c_WebMgr::NetworkStateChanged (") + init
     (BUILD / "web_listener_methods.inc").write_text(web_methods, encoding="utf-8")
-    for name in ("patterns", "physical_pixels", "base_runtime", "base_relays", "web_listener"):
+    for name in ("patterns", "physical_pixels", "base_runtime", "base_relays", "web_listener", "output_common"):
         command, executable = compiler_command(ROOT / f"tests/testmode/{name}.cpp", name, [BUILD, json_header.parent])
         subprocess.run(command, cwd=ROOT, check=True)
         subprocess.run([str(executable)], cwd=ROOT, check=True)

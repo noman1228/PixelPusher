@@ -1443,7 +1443,7 @@ bool c_OutputMgr::ProcessJsonConfig (JsonDocument& jsonConfig)
             // DEBUG_V ();
 
             // is it a valid / supported channel type
-            if (e_OutputProtocolType (OutputPortType) >= e_OutputProtocolType::OutputProtocol_Last)
+            if (OutputPortType < 0 || OutputPortType >= e_OutputProtocolType::OutputProtocol_Last)
             {
                 // DEBUG_V (String ("OutputProtocol_Last: ") + String (e_OutputProtocolType::OutputProtocol_Last));
                 // DEBUG_V (String ("     OutputPortType: ") + String (OutputPortType));
@@ -1468,6 +1468,23 @@ bool c_OutputMgr::ProcessJsonConfig (JsonDocument& jsonConfig)
             // DEBUG_V ();
 
             // make sure the proper output type is running
+#if defined(SUPPORT_OLED) && defined(ESP_SDA_PIN) && defined(ESP_SCL_PIN)
+            // A pixel driver on an OLED pin takes ownership of the GPIO mux,
+            // stopping I2C even though the display initialization succeeded.
+            if (OutputPortType != e_OutputProtocolType::OutputProtocol_Disabled &&
+                CurrentOutput.PortDefinition.PortType == OM_PortType_t::OM_SERIAL)
+            {
+                const int pin = OutputChannelDriverConfig[(char*)CN_data_pin] |
+                    int(CurrentOutput.PortDefinition.gpios.data);
+                if (pin == int(ESP_SDA_PIN) || pin == int(ESP_SCL_PIN))
+                {
+                    logcon(String("Output port ") + String(CurrentOutput.DriverId) +
+                           " disabled: GPIO " + String(pin) + " is reserved for OLED I2C");
+                    InstantiateNewOutputChannel(CurrentOutput.DriverId, e_OutputProtocolType::OutputProtocol_Disabled);
+                    continue;
+                }
+            }
+#endif
             InstantiateNewOutputChannel (CurrentOutput.DriverId, e_OutputProtocolType (OutputPortType));
 
             // DEBUG_V ();

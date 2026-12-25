@@ -24,6 +24,7 @@ private:
     uint32_t LastPage = 0;
     uint32_t LastRefresh = 0;
     uint32_t ToastStarted = 0;
+    bool ToastActive = false;
     String ToastTitle;
     String ToastMessage;
 };

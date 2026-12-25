@@ -113,7 +113,8 @@ void c_OutputCommon::WriteChannelData (uint32_t StartChannelId, uint32_t Channel
 {
     // DEBUG_START;
 
-    if((StartChannelId + ChannelCount) > OutputBufferSize)
+    if (ChannelCount == 0 || !pOutputBuffer || !pSourceData ||
+        StartChannelId > OutputBufferSize || ChannelCount > OutputBufferSize - StartChannelId)
     {
         // DEBUG_V("ERROR: Writting beyond the end of the output buffer");
         // DEBUG_V(String("StartChannelId: 0x") + String(StartChannelId, HEX));
@@ -134,6 +135,10 @@ void c_OutputCommon::WriteChannelData (uint32_t StartChannelId, uint32_t Channel
 void c_OutputCommon::ReadChannelData(uint32_t StartChannelId, uint32_t ChannelCount, byte * pTargetData)
 {
     // DEBUG_START;
+
+    if (ChannelCount == 0 || !pOutputBuffer || !pTargetData ||
+        StartChannelId > OutputBufferSize || ChannelCount > OutputBufferSize - StartChannelId)
+        return;
 
     // DEBUG_V(String("               StartChannelId: 0x") + String(StartChannelId, HEX));
     // DEBUG_V(String("&OutputBuffer[StartChannelId]: 0x") + String(uint(&OutputBuffer[StartChannelId]), HEX));

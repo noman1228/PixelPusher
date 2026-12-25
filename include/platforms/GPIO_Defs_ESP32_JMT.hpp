@@ -1,6 +1,11 @@
 #pragma once
-
-#define FPP_VARIANT_NAME "JMT_WIFI"
+#ifndef ESP_SCL_PIN 
+    #define ESP_SCL_PIN             gpio_num_t::GPIO_NUM_33
+#endif
+#ifndef ESP_SDA_PIN 
+    #define ESP_SDA_PIN             gpio_num_t::GPIO_NUM_32
+#endif
+#define FPP_VARIANT_NAME "ESP32"
 /*
 * GPIO_Defs_ESP32_JMT.hpp - JMT Wi-Fi port definitions
 *

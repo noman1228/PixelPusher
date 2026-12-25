@@ -8,7 +8,9 @@ with hardware substitutes. Checks cover RGB/RGBW physical addressing, grouping a
 zigzag bypass, color correction, inversion, output selection, LED bounds, stable
 Count markers, RGB timing, repeated Apply, normal-input exclusion, Stop/Resume,
 upload/extraction/reboot busy states, preserved non-pixel storage, and relay
-PWM/digital off-state restoration.
+PWM/digital off-state restoration. Shared output-buffer checks cover valid reads
+and writes, end boundaries, integer overflow, zero-length operations, and null
+buffers.
 
 GUI checks:
 

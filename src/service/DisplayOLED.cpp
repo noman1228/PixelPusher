@@ -4,6 +4,7 @@
 #include "service/FPPDiscovery.h"
 #include "UnzipFiles.hpp"
 #include <WiFi.h>
+#include <Wire.h>
 #ifdef SUPPORT_ETHERNET
 #include <ETH.h>
 #endif
@@ -17,7 +18,9 @@
 
 namespace
 {
-    U8G2_SSD1306_128X32_UNIVISION_F_HW_I2C Display(U8G2_R0, U8X8_PIN_NONE, ESP_SCL_PIN, ESP_SDA_PIN);
+    // PCA9685 outputs use Wire. Give the OLED its own controller so an earlier
+    // Wire.begin() cannot silently leave it on the servo bus's default pins.
+    U8G2_SSD1306_128X32_UNIVISION_F_2ND_HW_I2C Display(U8G2_R0, U8X8_PIN_NONE);
 
     void Line(uint8_t row, const String & text)
     {
@@ -30,15 +33,42 @@ namespace
 
 void c_OLED::Begin()
 {
+    if (Ready) return;
     Settings.begin("oled", false);
     Flipped = Settings.getBool("flipState", false);
     Display.setDisplayRotation(Flipped ? U8G2_R2 : U8G2_R0);
-    Ready = Display.begin();
+    Display.setBusClock(100000);
+    if (!Wire1.begin(ESP_SDA_PIN, ESP_SCL_PIN, 100000))
+    {
+        logcon("OLED: I2C initialization failed");
+        Settings.end();
+        return;
+    }
+    // U8g2::begin() always returns true; it does not check device presence.
+    // SSD1306 modules can use either of these two 7-bit addresses.
+    for (uint8_t address : {uint8_t(0x3c), uint8_t(0x3d)})
+    {
+        Wire1.beginTransmission(address);
+        if (Wire1.endTransmission() != 0) continue;
+        Display.setI2CAddress(address << 1);
+        Ready = Display.begin();
+        break;
+    }
+    if (!Ready)
+    {
+        logcon(String("OLED: no SSD1306 at 0x3C/0x3D; check SDA ") +
+               String(ESP_SDA_PIN) + " / SCL " + String(ESP_SCL_PIN));
+        Wire1.end();
+        Settings.end();
+        return;
+    }
     LastPage = millis();
 #ifdef BUTTON_GPIO1
     pinMode(BUTTON_GPIO1, INPUT_PULLUP);
 #endif
     ShowToast("PixelPusher", "Starting");
+    LastRefresh = millis() - 250;
+    Poll();
 }
 
 void c_OLED::Flip()
@@ -53,7 +83,8 @@ void c_OLED::ShowToast(const String & message, const String & title)
 {
     ToastTitle = title;
     ToastMessage = message;
-    ToastStarted = millis() | 1;
+    ToastStarted = millis();
+    ToastActive = true;
 }
 
 void c_OLED::UpdateUploadStatus(const String & filename, int progress)
@@ -85,6 +116,7 @@ void c_OLED::Poll()
     }
     Display.clearBuffer();
     Display.setFont(u8g2_font_6x10_tr);
+    if (ToastActive && current - ToastStarted >= 5000) ToastActive = false;
     JsonDocument status;
 #ifdef SUPPORT_UNZIP
     JsonObject system = status.to<JsonObject>();
@@ -102,7 +134,7 @@ void c_OLED::Poll()
         return;
     }
 #endif
-    if (ToastStarted && current - ToastStarted < 5000)
+    if (ToastActive && current - ToastStarted < 5000)
     {
         Line(0, ToastTitle);
         Line(1, ToastMessage);
@@ -129,6 +161,8 @@ void c_OLED::Poll()
         status.clear();
         JsonObject playback = status.to<JsonObject>();
         FPPDiscovery.GetStatus(playback);
+        playback = playback["FPPDiscovery"].as<JsonObject>();
+        if (playback["File"].is<JsonObject>()) playback = playback["File"].as<JsonObject>();
         Line(0, FPPDiscovery.PlayingAfile() ? "Sequence playing" : "Player idle");
         Line(1, playback["current_sequence"].as<String>());
         Line(2, playback["time_elapsed"].as<String>() + " / " + playback["time_remaining"].as<String>());

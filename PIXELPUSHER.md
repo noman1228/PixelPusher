@@ -48,8 +48,13 @@ version supplies five serial pins (27, 25, 22, 17, 21). It takes precedence over
 the unused JMT header's duplicated `DEFAULT_RMT_3_GPIO`. The Dig-Octa physical
 assignments already match the base, so its base header is unchanged.
 
-Pin sharing remains a hardware constraint: JMT Wi-Fi's default OLED/I2C pins
-21/22 overlap two serial outputs; SPI clock 25 overlaps another output. JMT
+Pin sharing remains a hardware constraint: JMT Wi-Fi's OLED uses SDA GPIO32 and
+SCL GPIO33, which overlap serial ports 4 and 3 (zero-based). With OLED enabled,
+serial output configurations using either pin are disabled at runtime and logged;
+remap those outputs to available, correctly wired GPIOs before enabling them.
+The OLED uses the second ESP32 I2C controller, independently of the PCA9685's
+`Wire` bus. Startup probes SSD1306 addresses 0x3C and 0x3D and logs a missing
+display with the configured pin numbers. JMT
 Ethernet's legacy relay default GPIO1 overlaps its last serial output. Dig-Octa
 I2C clock GPIO13 shares its last pixel output. Configure only one use of a
 shared pin or remap it to an available, correctly wired GPIO. The OLED is enabled
@@ -60,12 +65,12 @@ for JMT Wi-Fi/Ethernet and disabled for the Dig-Octa build, as in Pixler.
 ```powershell
 npm ci
 npx gulp
-pio run -e esp32_jmt -e esp32_jmt_eth -e jmt_esp32_dig_octa --upload-port COM1
-pio run -e esp32_jmt -t buildfs --upload-port COM1
+pio run -e esp32_jmt -e esp32_jmt_eth -e jmt_esp32_dig_octa
+pio run -e esp32_jmt -t buildfs
 ```
 
-The supplied base's filesystem-download helper requires a port argument even for
-compilation. These commands only build; they do not upload or flash a controller.
+The filesystem-download helper resolves a serial port only for a download.
+These commands only build; they do not upload or flash a controller.
 Use the actual port when explicitly running an upload target. The generated GUI
 files live in `data/www`; install the matching filesystem image with the firmware
 when testing a controller. Application binaries are copied to `firmware/esp32`.
@@ -75,6 +80,7 @@ when testing a controller. Application binaries are copied to `firmware/esp32`.
 ```powershell
 python tests/unzip/run.py
 python tests/testmode/run.py
+python tests/oled/run.py
 npm install --prefix .pio/ui-verification jsdom@26 --no-audit --no-fund
 node tests/unzip/ui.cjs
 node tests/testmode/count-ui.cjs
